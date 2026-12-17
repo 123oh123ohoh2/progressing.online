@@ -7,8 +7,8 @@ import type {
   MakerProfile,
   NotificationItem,
   PinComment,
+  PostContentBlock,
   ProgressPin,
-  SpecimenVariant,
 } from '../types/studio';
 
 export interface BackendUser {
@@ -100,15 +100,6 @@ const AVATAR_PALETTE = [
   '#7C3AED',
   '#0F766E',
   '#BE185D',
-];
-
-const SPECIMEN_ROTATION: SpecimenVariant[] = [
-  'type-note',
-  'grid-study',
-  'waveform',
-  'palette',
-  'shader-field',
-  'pcb-trace',
 ];
 
 function hashString(input: string): number {
@@ -213,6 +204,203 @@ export function textToSafeHtml(text: string): string {
     .join('');
 }
 
+export function normalizeMediaUrl(raw?: string | null): string | undefined {
+  const val = String(raw || '').trim();
+  if (!val) return undefined;
+
+  const emoticonMatch = val.match(/(?:^|\/)images\/emoticons\/([a-z0-9_]+)\.png$/i);
+  if (emoticonMatch) {
+    return tokenToStickerUrl(emoticonMatch[1]);
+  }
+
+  if (val.startsWith('/assets/')) return val;
+  if (/^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(val)) return val;
+
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      // If the old Supabase storage is bandwidth-limited / offline, we can route through a proxy or render safe cat sticker fallback
+      if (parsed.hostname.includes('supabase.co')) {
+        // Return original URL but allow image error handlers to gracefully fall back
+        return parsed.toString();
+      }
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function getAllowedEmbedKind(
+  rawSrc?: string | null
+): { kind: 'youtube' | 'spotify'; src: string } | null {
+  const val = String(rawSrc || '').trim();
+  if (!val) return null;
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      (host === 'youtube.com' ||
+        host === 'www.youtube.com' ||
+        host === 'youtube-nocookie.com' ||
+        host === 'www.youtube-nocookie.com') &&
+      parsed.pathname.startsWith('/embed/')
+    ) {
+      return { kind: 'youtube', src: parsed.toString() };
+    }
+    if (host === 'open.spotify.com' && parsed.pathname.startsWith('/embed/')) {
+      return { kind: 'spotify', src: parsed.toString() };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function extractAttr(attrs: string, attrName: string): string | undefined {
+  const re = new RegExp(
+    `(?:^|\\s)${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`,
+    'i'
+  );
+  const match = attrs.match(re);
+  if (!match) return undefined;
+  return decodeHtmlEntities(match[1] ?? match[2] ?? match[3] ?? '');
+}
+
+export function parseBackendPostContent(html?: string | null): {
+  blocks: PostContentBlock[];
+  inlineImages: string[];
+} {
+  if (!html || !html.trim()) {
+    return { blocks: [], inlineImages: [] };
+  }
+
+  const blocks: PostContentBlock[] = [];
+  const inlineImages: string[] = [];
+  const seenImages = new Set<string>();
+
+  let currentKind: 'paragraph' | 'heading' | 'quote' = 'paragraph';
+  let textBuffer = '';
+
+  const flushText = () => {
+    const cleaned = decodeHtmlEntities(textBuffer)
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    textBuffer = '';
+    if (!cleaned) return;
+    blocks.push({ type: currentKind, text: cleaned });
+  };
+
+  const addImage = (rawSrc?: string, rawAlt?: string) => {
+    const src = normalizeMediaUrl(rawSrc);
+    if (!src) return;
+    if (!seenImages.has(src)) {
+      seenImages.add(src);
+      inlineImages.push(src);
+    }
+    blocks.push({
+      type: 'image',
+      src,
+      alt: rawAlt?.trim() || undefined,
+    });
+  };
+
+  const tokenRe = /<(\/?)([a-z0-9-]+)([^>]*)>|([^<]+)/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRe.exec(html)) !== null) {
+    if (match[4] !== undefined) {
+      textBuffer += match[4];
+      continue;
+    }
+
+    const isClose = match[1] === '/';
+    const tag = match[2].toLowerCase();
+    const attrs = match[3] || '';
+
+    if (tag === 'script' || tag === 'style') {
+      continue;
+    }
+
+    if (tag === 'br') {
+      if (textBuffer && !textBuffer.endsWith('\n')) {
+        textBuffer += '\n';
+      }
+      continue;
+    }
+
+    if (tag === 'img' && !isClose) {
+      flushText();
+      addImage(extractAttr(attrs, 'src'), extractAttr(attrs, 'alt'));
+      continue;
+    }
+
+    if (tag === 'iframe' && !isClose) {
+      flushText();
+      const embed = getAllowedEmbedKind(extractAttr(attrs, 'src'));
+      if (embed) {
+        blocks.push({ type: 'embed', kind: embed.kind, src: embed.src });
+      }
+      continue;
+    }
+
+    if ((tag === 'video' || tag === 'source') && !isClose) {
+      const videoSrc = normalizeMediaUrl(extractAttr(attrs, 'src'));
+      if (videoSrc) {
+        flushText();
+        blocks.push({ type: 'video', src: videoSrc });
+      }
+      continue;
+    }
+
+    if (tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4') {
+      flushText();
+      currentKind = isClose ? 'paragraph' : 'heading';
+      continue;
+    }
+
+    if (tag === 'blockquote') {
+      flushText();
+      currentKind = isClose ? 'paragraph' : 'quote';
+      continue;
+    }
+
+    if (tag === 'p' || tag === 'div' || tag === 'li' || tag === 'figure') {
+      flushText();
+      if (!isClose && tag === 'li') {
+        textBuffer = '• ';
+      }
+      continue;
+    }
+  }
+
+  flushText();
+  return { blocks, inlineImages };
+}
+
+export function buildSafeRichPostHtml(
+  text: string,
+  extraImageUrls: string[] = []
+): string {
+  const baseHtml = textToSafeHtml(text);
+  const safeExtras = extraImageUrls
+    .map((u) => normalizeMediaUrl(u))
+    .filter((u): u is string => Boolean(u))
+    .map((u) => {
+      const escaped = u
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      return `<p><img src="${escaped}" alt="" /></p>`;
+    })
+    .join('');
+  return `${baseHtml}${safeExtras}`;
+}
+
 export function formatRelativeTime(iso?: string): string {
   if (!iso) return 'recently';
   const ts = new Date(iso.includes('T') ? iso : `${iso}T12:00:00Z`).getTime();
@@ -294,6 +482,7 @@ export function mapBackendPostToPin(
   currentUsername: string | null,
   existingPin?: ProgressPin
 ): ProgressPin {
+  const parsedContent = parseBackendPostContent(post.content);
   const rawBody = post.content ? htmlToReadableText(post.content) : post.excerpt || '';
   const { cleanText, stickerUrl: bodySticker } = extractStickerFromText(rawBody);
   const note = cleanText || htmlToReadableText(post.excerpt) || post.title;
@@ -303,7 +492,20 @@ export function mapBackendPostToPin(
   const likedBy = post.likedBy || [];
   const likedByMe = currentUsername ? likedBy.includes(currentUsername) : false;
 
-  const visualType: ProgressPin['visualType'] = post.cover
+  const coverUrl = normalizeMediaUrl(post.cover) ?? existingPin?.imageUrl;
+  const inlineImages =
+    parsedContent.inlineImages.length > 0
+      ? parsedContent.inlineImages
+      : existingPin?.galleryImages?.filter((u) => u !== coverUrl) ?? [];
+
+  const galleryImages = Array.from(
+    new Set([coverUrl, ...inlineImages].filter((u): u is string => Boolean(u)))
+  );
+  const primaryImage = coverUrl || galleryImages[0];
+  const resolvedBlocks =
+    parsedContent.blocks.length > 0 ? parsedContent.blocks : existingPin?.bodyBlocks;
+
+  const visualType: ProgressPin['visualType'] = primaryImage
     ? 'image'
     : bodySticker
     ? 'sticker'
@@ -321,13 +523,13 @@ export function mapBackendPostToPin(
     createdAt: formatRelativeTime(iso),
     timestampMs,
     visualType,
-    imageUrl: post.cover || undefined,
+    imageUrl: primaryImage,
+    galleryImages: galleryImages.length > 0 ? galleryImages : undefined,
+    bodyBlocks: resolvedBlocks,
+    isLivePost: true,
     stickerUrl: bodySticker,
     aspectRatio: visualType === 'image' ? '4/3' : aspectChoices[h % aspectChoices.length],
-    specimenVariant:
-      visualType === 'specimen'
-        ? SPECIMEN_ROTATION[h % SPECIMEN_ROTATION.length]
-        : undefined,
+    specimenVariant: visualType === 'specimen' ? 'type-note' : undefined,
     specimenMeta:
       visualType === 'specimen'
         ? {

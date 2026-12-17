@@ -19,12 +19,14 @@ import { LeftSidebar } from './components/LeftSidebar';
 import { NotificationsView } from './components/NotificationsView';
 import { PinDetailModal } from './components/PinDetailModal';
 import { ProfileView } from './components/ProfileView';
+import { PublicProfileModal } from './components/PublicProfileModal';
 import { RightOnlineRail } from './components/RightOnlineRail';
 import { WatchTogetherView } from './components/WatchTogetherView';
 import {
   createChatWebSocket,
   createLiveComment,
   createLivePost,
+  deleteLivePost,
   fetchLiveWorkspace,
   fetchMe,
   fetchPostComments,
@@ -43,6 +45,7 @@ import {
   uploadImageDataUrl,
 } from './services/progressApi';
 import {
+  buildSafeRichPostHtml,
   encodeStickerMessage,
   makeDmRoomId,
   mapBackendCommentToPinComment,
@@ -52,7 +55,6 @@ import {
   mapBackendPostToPin,
   mapBackendRoomToChannel,
   mapBackendUserToMaker,
-  textToSafeHtml,
   type BackendChatMessage,
   type BackendNotification,
   type BackendUser,
@@ -181,6 +183,22 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileOnlineOpen, setMobileOnlineOpen] = useState(false);
   const [toastText, setToastText] = useState<string | null>(null);
+  const [profileModalUsername, setProfileModalUsername] = useState<string | null>(null);
+
+  const handleUpdateProfile = async (updates: Partial<MakerProfile>) => {
+    if (!liveUser) return;
+    const res = await updateLiveProfile(liveUser.id, updates);
+    if (res.ok && res.data) {
+      setLiveUser(res.data);
+      setMakers((prev) =>
+        prev.map((m) =>
+          m.id === liveUser.id || m.handle === liveUser.username
+            ? { ...m, ...updates }
+            : m
+        )
+      );
+    }
+  };
 
   const [liveUser, setLiveUser] = useState<BackendUser | null>(null);
   const [liveDailyPrompt, setLiveDailyPrompt] = useState<string | null>(null);
@@ -519,7 +537,6 @@ export default function App() {
 
   const handleOpenPin = async (pinId: string) => {
     setActivePinId(pinId);
-    if (!liveUser) return;
     const [detail, comments] = await Promise.all([
       fetchPostDetail(pinId),
       fetchPostComments(pinId),
@@ -531,7 +548,7 @@ export default function App() {
           mapBackendCommentToPinComment(c, makersById)
         );
         const refreshed = detail
-          ? mapBackendPostToPin(detail, liveUser.username, pin)
+          ? mapBackendPostToPin(detail, liveUser?.username ?? null, pin)
           : pin;
         return {
           ...refreshed,
@@ -644,21 +661,28 @@ export default function App() {
     aspectRatio: ProgressPin['aspectRatio'];
     visualType: ProgressPin['visualType'];
     imageUrl?: string;
+    extraImages?: string[];
     stickerUrl?: string;
     specimenVariant?: ProgressPin['specimenVariant'];
     tags: string[];
   }) => {
     if (liveUser) {
-      let coverUrl: string | null = data.imageUrl ?? null;
-      if (coverUrl && coverUrl.startsWith('data:')) {
-        const uploaded = await uploadImageDataUrl(coverUrl);
-        if (uploaded) coverUrl = uploaded;
-      }
+      const uploadOne = async (raw?: string): Promise<string | null> => {
+        if (!raw) return null;
+        if (!raw.startsWith('data:')) return raw;
+        return uploadImageDataUrl(raw);
+      };
+
+      const [coverUrl, ...uploadedExtras] = await Promise.all([
+        uploadOne(data.imageUrl),
+        ...(data.extraImages ?? []).map((u) => uploadOne(u)),
+      ]);
+      const validExtras = uploadedExtras.filter((u): u is string => Boolean(u));
       const bodyWithSticker = encodeStickerMessage(data.note, data.stickerUrl);
       const res = await createLivePost({
         author: liveUser.username,
         title: data.title,
-        content: textToSafeHtml(bodyWithSticker),
+        content: buildSafeRichPostHtml(bodyWithSticker, validExtras),
         cover: coverUrl,
         excerpt: data.note.slice(0, 140),
         category: data.category,
@@ -677,6 +701,9 @@ export default function App() {
       return;
     }
 
+    const demoGallery = [data.imageUrl, ...(data.extraImages ?? [])].filter(
+      (u): u is string => Boolean(u)
+    );
     const newPin: ProgressPin = {
       id: `pin-${Date.now()}`,
       title: data.title,
@@ -687,6 +714,7 @@ export default function App() {
       timestampMs: Date.now(),
       visualType: data.visualType,
       imageUrl: data.imageUrl,
+      galleryImages: demoGallery.length > 0 ? demoGallery : undefined,
       stickerUrl: data.stickerUrl,
       aspectRatio: data.aspectRatio,
       specimenVariant: data.specimenVariant,
@@ -710,6 +738,20 @@ export default function App() {
     setActiveView('explore');
     setActiveCategory('all');
     showToast('Published progress pin');
+  };
+
+  const handleDeletePin = async (pinId: string) => {
+    setActivePinId((curr) => (curr === pinId ? null : curr));
+    setPins((prev) => prev.filter((p) => p.id !== pinId));
+    setBoards((prev) =>
+      prev.map((b) => ({ ...b, pinIds: b.pinIds.filter((id) => id !== pinId) }))
+    );
+    if (liveUser) {
+      const ok = await deleteLivePost(pinId);
+      showToast(ok ? 'Deleted entry' : 'Could not delete from server');
+    } else {
+      showToast('Deleted pin');
+    }
   };
 
   const handleCreateBoard = (name: string, description: string) => {
@@ -1241,10 +1283,20 @@ export default function App() {
               onSelectAvatarSticker={handleUpdateMyAvatarSticker}
               onOpenAuth={() => setAuthModalOpen(true)}
               onSignOut={handleSignOut}
+              onUpdateProfile={handleUpdateProfile}
             />
           )}
         </main>
       </div>
+
+      {profileModalUsername && (
+        <PublicProfileModal
+          username={profileModalUsername}
+          onClose={() => setProfileModalUsername(null)}
+          onOpenPin={handleOpenPin}
+          currentUser={me}
+        />
+      )}
 
       {/* Compact Right Rail: Current Online People */}
       <RightOnlineRail
@@ -1256,6 +1308,7 @@ export default function App() {
         onSelectMaker={setSelectedMakerId}
         onToggleFollow={handleToggleFollow}
         onStartDM={handleOpenDMWithMaker}
+        onOpenProfile={setProfileModalUsername}
       />
 
       {/* Modals & Drawers */}
@@ -1271,6 +1324,7 @@ export default function App() {
           onAddComment={handleAddComment}
           onToggleFollow={handleToggleFollow}
           onOpenDM={handleOpenDMWithMaker}
+          onDeletePin={handleDeletePin}
         />
       )}
 

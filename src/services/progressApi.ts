@@ -353,6 +353,13 @@ export async function uploadImageDataUrl(dataUrl: string): Promise<string | null
   return res.ok && res.data?.url ? res.data.url : null;
 }
 
+export async function deleteLivePost(postId: string): Promise<boolean> {
+  const res = await apiRequest(`/api/posts/${encodeURIComponent(postId)}`, {
+    method: 'DELETE',
+  });
+  return res.ok;
+}
+
 export async function toggleLikeLivePost(postId: string, username: string) {
   return apiRequest(`/api/posts/${encodeURIComponent(postId)}/like`, {
     method: 'POST',

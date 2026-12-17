@@ -12,6 +12,7 @@ interface RightOnlineRailProps {
   onSelectMaker: (makerId: string | null) => void;
   onToggleFollow: (makerId: string) => void;
   onStartDM: (makerId: string) => void;
+  onOpenProfile?: (handle: string) => void;
 }
 
 export function RightOnlineRail({
@@ -23,6 +24,7 @@ export function RightOnlineRail({
   onSelectMaker,
   onToggleFollow,
   onStartDM,
+  onOpenProfile,
 }: RightOnlineRailProps) {
   const { online, offline } = splitOnlineAndOfflineMakers(makers);
   const selectedMaker = makers.find((m) => m.id === selectedMakerId) ?? null;
@@ -144,30 +146,42 @@ export function RightOnlineRail({
             {selectedMaker.bio}
           </p>
           {selectedMaker.id !== currentUserId && (
-            <div className="flex items-center gap-1.5 pt-0.5">
-              <button
-                type="button"
-                onClick={() => onStartDM(selectedMaker.id)}
-                className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-[11px] font-semibold studio-smooth cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--studio-accent)',
-                  color: 'var(--studio-accent-ink)',
-                }}
-              >
-                <MessageSquare size={11} />
-                <span>Message</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onToggleFollow(selectedMaker.id)}
-                className="py-1.5 px-2.5 rounded-lg border text-[11px] font-medium studio-smooth cursor-pointer"
-                style={{
-                  borderColor: 'var(--studio-border)',
-                  backgroundColor: 'var(--studio-surface)',
-                }}
-              >
-                {selectedMaker.following ? 'Following' : 'Follow'}
-              </button>
+            <div className="space-y-1.5 pt-0.5">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onStartDM(selectedMaker.id)}
+                  className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-[11px] font-semibold studio-smooth cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--studio-accent)',
+                    color: 'var(--studio-accent-ink)',
+                  }}
+                >
+                  <MessageSquare size={11} />
+                  <span>Message</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onToggleFollow(selectedMaker.id)}
+                  className="py-1.5 px-2.5 rounded-lg border text-[11px] font-medium studio-smooth cursor-pointer"
+                  style={{
+                    borderColor: 'var(--studio-border)',
+                    backgroundColor: 'var(--studio-surface)',
+                  }}
+                >
+                  {selectedMaker.following ? 'Following' : 'Follow'}
+                </button>
+              </div>
+              {onOpenProfile && (
+                <button
+                  type="button"
+                  onClick={() => onOpenProfile(selectedMaker.handle)}
+                  className="w-full py-1.5 px-2 rounded-lg border text-[11px] font-semibold studio-smooth cursor-pointer text-center"
+                  style={{ borderColor: 'var(--studio-border)' }}
+                >
+                  View Full Profile
+                </button>
+              )}
             </div>
           )}
         </div>

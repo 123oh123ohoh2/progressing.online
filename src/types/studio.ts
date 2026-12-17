@@ -62,6 +62,14 @@ export type SpecimenVariant =
   | 'pcb-trace'
   | 'shader-field';
 
+export type PostContentBlock =
+  | { type: 'heading'; text: string }
+  | { type: 'quote'; text: string }
+  | { type: 'paragraph'; text: string }
+  | { type: 'image'; src: string; alt?: string }
+  | { type: 'video'; src: string }
+  | { type: 'embed'; kind: 'youtube' | 'spotify'; src: string };
+
 export interface ProgressPin {
   id: string;
   title: string;
@@ -72,6 +80,9 @@ export interface ProgressPin {
   timestampMs: number;
   visualType: PinVisualType;
   imageUrl?: string;
+  galleryImages?: string[];
+  bodyBlocks?: PostContentBlock[];
+  isLivePost?: boolean;
   stickerUrl?: string;
   aspectRatio: '3/4' | '4/3' | '1/1' | '16/10' | '4/5';
   specimenVariant?: SpecimenVariant;

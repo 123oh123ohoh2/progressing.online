@@ -14,10 +14,11 @@ interface ComposePinModalProps {
     aspectRatio: ProgressPin['aspectRatio'];
     visualType: ProgressPin['visualType'];
     imageUrl?: string;
+    extraImages?: string[];
     stickerUrl?: string;
     specimenVariant?: SpecimenVariant;
     tags: string[];
-  }) => void;
+  }) => Promise<void> | void;
 }
 
 const SPECIMEN_OPTIONS: { id: SpecimenVariant; label: string }[] = [
@@ -39,31 +40,44 @@ export function ComposePinModal({
   const [category, setCategory] = useState<ProgressPin['category']>('development');
   const [aspectRatio, setAspectRatio] = useState<ProgressPin['aspectRatio']>('4/3');
   const [visualType, setVisualType] = useState<ProgressPin['visualType']>('specimen');
-  const [specimenVariant, setSpecimenVariant] = useState<SpecimenVariant>('waveform');
+  const [specimenVariant, setSpecimenVariant] = useState<SpecimenVariant>('type-note');
   const [selectedStickerUrl, setSelectedStickerUrl] = useState<string>(
     STUDIO_STICKERS[0].url
   );
-  const [uploadedImage, setUploadedImage] = useState<string>('');
+  const [uploadedImages, setUploadedImages] = useState<string[]>([]);
   const [tagsRaw, setTagsRaw] = useState('build-log, ui');
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   if (!open) return null;
 
   const handleImageUpload = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setUploadedImage(reader.result);
-        setVisualType('image');
-      }
-    };
-    reader.readAsDataURL(file);
+    const files = Array.from(e.target.files ?? []).slice(0, 6);
+    if (files.length === 0) return;
+    e.target.value = '';
+
+    Promise.all(
+      files.map(
+        (file) =>
+          new Promise<string | null>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () =>
+              resolve(typeof reader.result === 'string' ? reader.result : null);
+            reader.onerror = () => resolve(null);
+            reader.readAsDataURL(file);
+          })
+      )
+    ).then((results) => {
+      const valid = results.filter((u): u is string => Boolean(u));
+      if (valid.length === 0) return;
+      setUploadedImages((prev) => [...prev, ...valid].slice(0, 6));
+      setVisualType('image');
+    });
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const cleanTitle = title.trim();
     const cleanNote = note.trim();
     if (!cleanTitle || !cleanNote) {
@@ -77,29 +91,38 @@ export function ComposePinModal({
       .filter(Boolean);
 
     const resolvedType: ProgressPin['visualType'] =
-      visualType === 'image' && uploadedImage
+      visualType === 'image' && uploadedImages.length > 0
         ? 'image'
         : visualType === 'sticker'
         ? 'sticker'
         : 'specimen';
 
-    onCreatePin({
-      title: cleanTitle,
-      note: cleanNote,
-      category,
-      aspectRatio,
-      visualType: resolvedType,
-      imageUrl: resolvedType === 'image' ? uploadedImage : undefined,
-      stickerUrl: resolvedType === 'sticker' ? selectedStickerUrl : undefined,
-      specimenVariant,
-      tags: tags.length > 0 ? tags : [category],
-    });
+    setSubmitting(true);
+    try {
+      await onCreatePin({
+        title: cleanTitle,
+        note: cleanNote,
+        category,
+        aspectRatio,
+        visualType: resolvedType,
+        imageUrl: resolvedType === 'image' ? uploadedImages[0] : undefined,
+        extraImages:
+          resolvedType === 'image' && uploadedImages.length > 1
+            ? uploadedImages.slice(1)
+            : undefined,
+        stickerUrl: resolvedType === 'sticker' ? selectedStickerUrl : undefined,
+        specimenVariant,
+        tags: tags.length > 0 ? tags : [category],
+      });
 
-    setTitle('');
-    setNote('');
-    setUploadedImage('');
-    setError('');
-    onClose();
+      setTitle('');
+      setNote('');
+      setUploadedImages([]);
+      setError('');
+      onClose();
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -111,7 +134,7 @@ export function ComposePinModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-2xl border overflow-hidden shadow-2xl animate-modal-enter"
+        className="w-full max-w-lg max-h-[92vh] overflow-y-auto studio-scrollbar rounded-2xl border shadow-2xl animate-modal-enter"
         style={{
           backgroundColor: 'var(--studio-surface)',
           borderColor: 'var(--studio-border)',
@@ -250,7 +273,7 @@ export function ComposePinModal({
                         color: active ? 'var(--studio-ink)' : 'var(--studio-ink-muted)',
                       }}
                     >
-                      {mode === 'specimen' ? 'Specimen' : 'Cat Sticker'}
+                      {mode === 'specimen' ? 'Note Card' : 'Cat Sticker'}
                     </button>
                   );
                 })}
@@ -258,29 +281,57 @@ export function ComposePinModal({
 
               <label className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer hover:opacity-80">
                 <ImagePlus size={13} />
-                <span>{uploadedImage ? 'Replace Photo' : 'Upload Photo'}</span>
+                <span>
+                  {uploadedImages.length > 0
+                    ? `Add Photos (${uploadedImages.length}/6)`
+                    : 'Upload Photos'}
+                </span>
                 <input
                   type="file"
                   accept="image/*"
+                  multiple
                   onChange={handleImageUpload}
                   className="hidden"
                 />
               </label>
             </div>
 
-            {uploadedImage && visualType === 'image' ? (
-              <div className="relative rounded-xl overflow-hidden border h-32" style={{ borderColor: 'var(--studio-border)' }}>
-                <img src={uploadedImage} alt="Uploaded preview" className="w-full h-full object-cover" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUploadedImage('');
-                    setVisualType('specimen');
-                  }}
-                  className="absolute top-2 right-2 px-2 py-1 rounded-lg bg-black/70 text-white text-[11px] cursor-pointer"
-                >
-                  Use Specimen
-                </button>
+            {uploadedImages.length > 0 && visualType === 'image' ? (
+              <div className="space-y-2">
+                <div className="grid grid-cols-3 gap-2">
+                  {uploadedImages.map((imgUrl, idx) => (
+                    <div
+                      key={`${idx}-${imgUrl.slice(0, 24)}`}
+                      className="relative rounded-xl overflow-hidden border h-24"
+                      style={{ borderColor: 'var(--studio-border)' }}
+                    >
+                      <img
+                        src={imgUrl}
+                        alt={`Upload ${idx + 1}`}
+                        className="w-full h-full object-cover"
+                      />
+                      {idx === 0 && (
+                        <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-white text-[10px] font-medium">
+                          Cover
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUploadedImages((prev) => {
+                            const next = prev.filter((_, i) => i !== idx);
+                            if (next.length === 0) setVisualType('specimen');
+                            return next;
+                          });
+                        }}
+                        aria-label={`Remove photo ${idx + 1}`}
+                        className="absolute top-1 right-1 p-1 rounded-full bg-black/70 text-white cursor-pointer"
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
             ) : visualType === 'sticker' ? (
               <StickerPicker
@@ -344,13 +395,14 @@ export function ComposePinModal({
             </button>
             <button
               type="submit"
-              className="px-4 py-2 rounded-xl text-xs font-semibold studio-smooth cursor-pointer"
+              disabled={submitting}
+              className="px-4 py-2 rounded-xl text-xs font-semibold studio-smooth cursor-pointer disabled:opacity-60"
               style={{
                 backgroundColor: 'var(--studio-accent)',
                 color: 'var(--studio-accent-ink)',
               }}
             >
-              Publish Pin
+              {submitting ? 'Uploading & Publishing...' : 'Publish Pin'}
             </button>
           </div>
         </form>

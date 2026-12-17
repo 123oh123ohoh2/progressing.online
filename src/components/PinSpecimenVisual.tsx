@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ProgressPin } from '../types/studio';
 
 interface PinSpecimenVisualProps {
@@ -8,17 +8,76 @@ interface PinSpecimenVisualProps {
 
 export function PinSpecimenVisual({ pin, className = '' }: PinSpecimenVisualProps) {
   const [imgError, setImgError] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+    setImgLoaded(false);
+  }, [pin.imageUrl]);
 
   if (pin.visualType === 'image' && pin.imageUrl && !imgError) {
     return (
-      <img
-        src={pin.imageUrl}
-        alt={pin.title}
-        referrerPolicy="no-referrer"
-        onError={() => setImgError(true)}
-        className={`w-full h-full object-cover block ${className}`}
-        loading="lazy"
-      />
+      <div
+        className="relative w-full h-full overflow-hidden"
+        style={{ backgroundColor: 'var(--studio-surface-muted)' }}
+      >
+        {!imgLoaded && (
+          <div
+            className="absolute inset-0 animate-pulse"
+            style={{ backgroundColor: 'var(--studio-surface-muted)' }}
+            aria-hidden="true"
+          />
+        )}
+        <img
+          src={pin.imageUrl}
+          alt=""
+          referrerPolicy="no-referrer"
+          decoding="async"
+          onLoad={() => setImgLoaded(true)}
+          onError={() => setImgError(true)}
+          className={`w-full h-full object-cover block transition-opacity duration-200 ${
+            imgLoaded ? 'opacity-100' : 'opacity-0'
+          } ${className}`}
+        />
+      </div>
+    );
+  }
+
+  if (imgError && pin.imageUrl) {
+    return (
+      <div
+        className={`w-full h-full flex flex-col justify-between p-5 select-none ${className}`}
+        style={{
+          backgroundColor: 'var(--studio-surface-muted)',
+          color: 'var(--studio-ink)',
+        }}
+      >
+        <div
+          className="flex items-center justify-between gap-2 text-[11px] font-mono-tabular"
+          style={{ color: 'var(--studio-ink-muted)' }}
+        >
+          <span>@{pin.authorId}</span>
+          <span className="capitalize">{pin.category}</span>
+        </div>
+        <div className="my-2 min-h-0 flex-1 flex flex-col justify-center">
+          <p className="font-display text-base font-semibold leading-snug tracking-tight line-clamp-2">
+            {pin.title}
+          </p>
+          <p
+            className="mt-2 text-xs leading-relaxed line-clamp-3"
+            style={{ color: 'var(--studio-ink-muted)' }}
+          >
+            {pin.note}
+          </p>
+        </div>
+        <div
+          className="flex items-center justify-between text-xs pt-3 border-t"
+          style={{ borderColor: 'var(--studio-border)', color: 'var(--studio-ink-muted)' }}
+        >
+          <span>Journal archive</span>
+          <span className="font-mono-tabular">{pin.createdAt}</span>
+        </div>
+      </div>
     );
   }
 
@@ -45,7 +104,7 @@ export function PinSpecimenVisual({ pin, className = '' }: PinSpecimenVisualProp
     );
   }
 
-  const variant = pin.specimenVariant ?? 'grid-study';
+  const variant = pin.isLivePost ? 'type-note' : (pin.specimenVariant ?? 'grid-study');
   const meta = pin.specimenMeta;
 
   if (variant === 'palette' && meta?.swatches) {
@@ -148,6 +207,10 @@ export function PinSpecimenVisual({ pin, className = '' }: PinSpecimenVisualProp
   }
 
   if (variant === 'type-note') {
+    const isLive = Boolean(pin.isLivePost);
+    const liveSnippet = pin.note && pin.note !== pin.title
+      ? pin.note
+      : pin.title;
     return (
       <div
         className={`w-full h-full flex flex-col justify-between p-5 select-none ${className}`}
@@ -156,15 +219,38 @@ export function PinSpecimenVisual({ pin, className = '' }: PinSpecimenVisualProp
           color: 'var(--studio-ink)',
         }}
       >
-        <div className="text-[11px] font-mono-tabular" style={{ color: 'var(--studio-ink-muted)' }}>
-          {meta?.primaryLabel ?? 'Field Note'}
+        <div
+          className="flex items-center justify-between gap-2 text-[11px] font-mono-tabular"
+          style={{ color: 'var(--studio-ink-muted)' }}
+        >
+          <span className="truncate">{isLive ? `@${pin.authorId}` : (meta?.primaryLabel ?? 'Field Note')}</span>
+          {isLive && <span className="shrink-0 capitalize">{pin.category}</span>}
         </div>
-        <blockquote className="font-display text-lg font-semibold leading-snug tracking-tight my-3">
-          “Small daily artifacts compound faster than grand weekend rewrites.”
-        </blockquote>
-        <div className="flex items-center justify-between text-xs pt-3 border-t" style={{ borderColor: 'var(--studio-border)', color: 'var(--studio-ink-muted)' }}>
-          <span>{meta?.secondaryLabel ?? 'Field Note'}</span>
-          <span className="font-mono-tabular">33d</span>
+        {isLive ? (
+          <div className="my-2 min-h-0 flex-1 flex flex-col justify-center overflow-hidden">
+            <p className="font-display text-base font-semibold leading-snug tracking-tight line-clamp-2">
+              {pin.title}
+            </p>
+            {pin.note && pin.note !== pin.title && (
+              <p
+                className="mt-2 text-xs leading-relaxed line-clamp-4"
+                style={{ color: 'var(--studio-ink-muted)' }}
+              >
+                {liveSnippet}
+              </p>
+            )}
+          </div>
+        ) : (
+          <blockquote className="font-display text-lg font-semibold leading-snug tracking-tight my-3">
+            “Small daily artifacts compound faster than grand weekend rewrites.”
+          </blockquote>
+        )}
+        <div
+          className="flex items-center justify-between text-xs pt-3 border-t"
+          style={{ borderColor: 'var(--studio-border)', color: 'var(--studio-ink-muted)' }}
+        >
+          <span>{isLive ? 'Journal entry' : (meta?.secondaryLabel ?? 'Field Note')}</span>
+          <span className="font-mono-tabular">{isLive ? pin.createdAt : '33d'}</span>
         </div>
       </div>
     );
