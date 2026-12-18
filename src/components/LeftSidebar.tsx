@@ -13,6 +13,7 @@ import {
 import type { MakerProfile, StudioView } from '../types/studio';
 import { MakerAvatar } from './MakerAvatar';
 import { ProgressLogo } from './ProgressLogo';
+import { DisplayBadgeIcon } from './UserBadges';
 
 interface LeftSidebarProps {
   activeView: StudioView;
@@ -190,7 +191,10 @@ export function LeftSidebar({
         >
           <MakerAvatar maker={me} size="md" />
           <div className="min-w-0 flex-1">
-            <div className="text-xs font-semibold truncate">{me.name}</div>
+            <div className="text-xs font-semibold truncate flex items-center">
+              <span className="truncate">{me.name}</span>
+              <DisplayBadgeIcon badgeId={me.displayBadge} size={13} />
+            </div>
             <div
               className="text-[11px] font-mono-tabular truncate"
               style={{ color: 'var(--studio-ink-muted)' }}

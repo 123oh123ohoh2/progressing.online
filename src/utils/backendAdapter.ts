@@ -2,6 +2,10 @@ import { STUDIO_STICKERS } from '../data/stickers';
 import type {
   ChannelMessage,
   ChatChannel,
+  ChatGameData,
+  ChatPollData,
+  ChatReplyRef,
+  ChatSongData,
   DirectMessage,
   DirectThread,
   MakerProfile,
@@ -16,15 +20,22 @@ export interface BackendUser {
   username: string;
   name?: string;
   avatar?: string | null;
+  bannerImage?: string | null;
   bio?: string;
   joined?: string;
   timezone?: string;
+  spotify?: string | null;
+  email?: string | null;
+  emailNotifications?: boolean;
   following?: string[];
   followers?: string[];
   badges?: string[];
   displayBadge?: string | null;
   streak?: number;
   adminRole?: string;
+  lastActive?: string;
+  spotifyAccount?: { connected?: boolean; displayName?: string };
+  robloxAccount?: { connected?: boolean; robloxUsername?: string };
 }
 
 export interface BackendPost {
@@ -55,6 +66,12 @@ export interface BackendChatRoom {
   label?: string;
   topic?: string;
   unreadCount?: number;
+  memberCount?: number;
+  joined?: boolean;
+  isPrivate?: boolean;
+  createdBy?: string | null;
+  inviteCode?: string | null;
+  communityMods?: string[];
 }
 
 export interface BackendConversation {
@@ -74,8 +91,16 @@ export interface BackendChatMessage {
   id: string;
   room: string;
   author: string;
+  type?: string;
+  msgType?: string;
   body?: string;
   image?: string | null;
+  replyTo?: ChatReplyRef | null;
+  songData?: ChatSongData | null;
+  gameData?: ChatGameData | null;
+  pollData?: ChatPollData | null;
+  votes?: Record<string, string[]>;
+  closesAt?: string | null;
   time?: string;
   reactions?: Record<string, string[]>;
 }
@@ -257,6 +282,38 @@ function getAllowedEmbedKind(
     return null;
   }
   return null;
+}
+
+const SPOTIFY_EMBED_TYPES = new Set(['track', 'album', 'playlist', 'artist', 'episode', 'show']);
+const SPOTIFY_EMBED_HEIGHTS: Record<string, number> = {
+  track: 152,
+  episode: 232,
+  show: 232,
+  album: 352,
+  playlist: 352,
+  artist: 352,
+};
+
+export function parseSpotifyEmbed(
+  raw?: string | null
+): { type: string; id: string; embedUrl: string; height: number } | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  let match = trimmed.match(
+    /^https:\/\/open\.spotify\.com\/(?:intl-[a-zA-Z-]+\/)?(track|album|playlist|artist|episode|show)\/([a-zA-Z0-9]+)(?:\?\S*)?$/i
+  );
+  if (!match) {
+    match = trimmed.match(/^spotify:(track|album|playlist|artist|episode|show):([a-zA-Z0-9]+)$/i);
+  }
+  if (!match) return null;
+  const type = match[1].toLowerCase();
+  if (!SPOTIFY_EMBED_TYPES.has(type)) return null;
+  return {
+    type,
+    id: match[2],
+    embedUrl: `https://open.spotify.com/embed/${type}/${match[2]}?utm_source=generator`,
+    height: SPOTIFY_EMBED_HEIGHTS[type] || 352,
+  };
 }
 
 function extractAttr(attrs: string, attrName: string): string | undefined {
@@ -474,6 +531,22 @@ export function mapBackendUserToMaker(
     statusText:
       status === 'online' ? 'active now' : status === 'idle' ? 'away' : 'offline',
     following: isFollowing,
+    followers: user.followers ?? [],
+    followingHandles: user.following ?? [],
+    followersCount: user.followers?.length ?? 0,
+    followingCount: user.following?.length ?? 0,
+    badges: user.badges ?? [],
+    displayBadge: user.displayBadge ?? null,
+    joined: user.joined,
+    timezone: user.timezone,
+    bannerImage: user.bannerImage ?? null,
+    spotify: user.spotify ?? null,
+    email: user.email ?? null,
+    emailNotifications: user.emailNotifications,
+    adminRole: user.adminRole,
+    lastActive: user.lastActive,
+    spotifyAccount: user.spotifyAccount,
+    robloxAccount: user.robloxAccount,
   };
 }
 
@@ -569,7 +642,27 @@ export function mapBackendRoomToChannel(room: BackendChatRoom): ChatChannel {
     slug: (room.label || room.room).replace(/^#/, ''),
     topic: room.topic || 'Studio channel',
     unreadCount: room.unreadCount ?? 0,
+    memberCount: typeof room.memberCount === 'number' ? room.memberCount : undefined,
+    joined: room.joined,
+    isPrivate: Boolean(room.isPrivate),
+    createdBy: room.createdBy ?? null,
+    inviteCode: room.inviteCode ?? null,
+    communityMods: Array.isArray(room.communityMods) ? room.communityMods : [],
   };
+}
+
+function resolveMessageType(
+  rawType?: string,
+  songData?: ChatSongData | null,
+  gameData?: ChatGameData | null,
+  pollData?: ChatPollData | null
+): ChannelMessage['msgType'] {
+  if (songData || rawType === 'song') return 'song';
+  if (gameData || rawType === 'game') return 'game';
+  if (pollData || rawType === 'poll') return 'poll';
+  if (rawType === 'join') return 'join';
+  if (rawType === 'listentogether') return 'listentogether';
+  return 'text';
 }
 
 export function mapBackendMessageToChannelMessage(
@@ -582,13 +675,24 @@ export function mapBackendMessageToChannelMessage(
     count: users.length,
     reacted: currentUsername ? users.includes(currentUsername) : false,
   }));
+  const songData = msg.songData || undefined;
+  const gameData = msg.gameData || undefined;
+  const pollData = msg.pollData || undefined;
 
   return {
     id: msg.id,
     channelId: msg.room,
     authorId: msg.author,
     text: cleanText,
-    stickerUrl: stickerUrl || msg.image || undefined,
+    msgType: resolveMessageType(msg.msgType || msg.type, songData, gameData, pollData),
+    stickerUrl,
+    imageUrl: msg.image || undefined,
+    replyTo: msg.replyTo || undefined,
+    songData,
+    gameData,
+    pollData,
+    votes: msg.votes || undefined,
+    closesAt: msg.closesAt ?? undefined,
     createdAt: formatClockTime(msg.time),
     reactions,
   };
@@ -600,11 +704,22 @@ export function mapBackendConversationToDmThread(
 ): DirectThread {
   const mappedMessages: DirectMessage[] = messages.map((m) => {
     const { cleanText, stickerUrl } = extractStickerFromText(m.body);
+    const songData = m.songData || undefined;
+    const gameData = m.gameData || undefined;
+    const pollData = m.pollData || undefined;
     return {
       id: m.id,
       senderId: m.author,
       text: cleanText,
-      stickerUrl: stickerUrl || m.image || undefined,
+      msgType: resolveMessageType(m.msgType || m.type, songData, gameData, pollData),
+      stickerUrl,
+      imageUrl: m.image || undefined,
+      replyTo: m.replyTo || undefined,
+      songData,
+      gameData,
+      pollData,
+      votes: m.votes || undefined,
+      closesAt: m.closesAt ?? undefined,
       createdAt: formatClockTime(m.time),
     };
   });
@@ -615,7 +730,8 @@ export function mapBackendConversationToDmThread(
       id: conv.lastMessage.id || `last-${conv.room}`,
       senderId: conv.lastMessage.author || conv.with,
       text: cleanText,
-      stickerUrl: stickerUrl || conv.lastMessage.image || undefined,
+      stickerUrl,
+      imageUrl: conv.lastMessage.image || undefined,
       createdAt: formatClockTime(conv.lastMessage.time),
     });
   }
@@ -671,4 +787,66 @@ export function mapBackendNotification(n: BackendNotification): NotificationItem
 
 export function makeDmRoomId(usernameA: string, usernameB: string): string {
   return `dm:${[usernameA, usernameB].sort().join(':')}`;
+}
+
+export type RichMessageSegment =
+  | { type: 'text'; value: string }
+  | { type: 'mention'; handle: string; raw: string }
+  | { type: 'url'; url: string };
+
+export function extractFirstHttpUrl(text: string): string | null {
+  if (!text) return null;
+  const match = text.match(/https?:\/\/[^\s<>()]+/i);
+  if (!match) return null;
+  return match[0].replace(/[.,!?;:'"]+$/, '');
+}
+
+export function parseRichMessageSegments(text: string): RichMessageSegment[] {
+  if (!text) return [];
+  const tokenRe = /(https?:\/\/[^\s<>()]+)|(^|[^a-zA-Z0-9_.])@([a-zA-Z0-9_.]{2,20})/g;
+  const segments: RichMessageSegment[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match[1]) {
+      if (match.index > cursor) {
+        segments.push({ type: 'text', value: text.slice(cursor, match.index) });
+      }
+      const rawUrl = match[1];
+      const cleanUrl = rawUrl.replace(/[.,!?;:'"]+$/, '');
+      const trailing = rawUrl.slice(cleanUrl.length);
+      segments.push({ type: 'url', url: cleanUrl });
+      if (trailing) {
+        segments.push({ type: 'text', value: trailing });
+      }
+      cursor = match.index + rawUrl.length;
+    } else if (match[3]) {
+      const prefix = match[2] || '';
+      const handleRaw = match[3].replace(/\.+$/, '');
+      const trailingDots = match[3].slice(handleRaw.length);
+      const mentionStart = match.index + prefix.length;
+      if (mentionStart > cursor) {
+        segments.push({ type: 'text', value: text.slice(cursor, mentionStart) });
+      }
+      if (handleRaw.length >= 2) {
+        segments.push({
+          type: 'mention',
+          handle: handleRaw.toLowerCase(),
+          raw: `@${handleRaw}`,
+        });
+      } else {
+        segments.push({ type: 'text', value: `@${handleRaw}` });
+      }
+      if (trailingDots) {
+        segments.push({ type: 'text', value: trailingDots });
+      }
+      cursor = match.index + match[0].length;
+    }
+  }
+
+  if (cursor < text.length) {
+    segments.push({ type: 'text', value: text.slice(cursor) });
+  }
+  return segments;
 }

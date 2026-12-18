@@ -5,7 +5,8 @@ export type StudioView =
   | 'channels'
   | 'dms'
   | 'notifications'
-  | 'profile';
+  | 'profile'
+  | 'public-profile';
 
 export type FeedCategory = 'all' | 'following' | 'development' | 'creative' | 'random';
 
@@ -40,6 +41,22 @@ export interface MakerProfile {
   statusText: string;
   currentRoom?: string;
   following: boolean;
+  followers?: string[];
+  followingHandles?: string[];
+  followersCount?: number;
+  followingCount?: number;
+  badges?: string[];
+  displayBadge?: string | null;
+  joined?: string;
+  timezone?: string;
+  bannerImage?: string | null;
+  spotify?: string | null;
+  email?: string | null;
+  emailNotifications?: boolean;
+  adminRole?: string;
+  lastActive?: string;
+  spotifyAccount?: { connected?: boolean; displayName?: string };
+  robloxAccount?: { connected?: boolean; robloxUsername?: string };
 }
 
 export interface PinComment {
@@ -107,12 +124,80 @@ export interface SavedBoard {
   updatedAt: string;
 }
 
+export interface ChatReplyRef {
+  id: string;
+  author: string;
+  body: string;
+}
+
+export interface ChatSongData {
+  id?: string;
+  name: string;
+  artists: string;
+  albumArt?: string;
+  previewUrl?: string | null;
+  spotifyUrl?: string;
+  trackUrl?: string;
+}
+
+export interface ChatGameData {
+  gameType: 'wyr' | 'word' | 'emoji';
+  prompt: string;
+  optionA?: string;
+  optionB?: string;
+}
+
+export interface ChatPollData {
+  question: string;
+  options: string[];
+}
+
+export interface LinkPreviewData {
+  url: string;
+  siteName?: string;
+  title?: string;
+  description?: string;
+  image?: string;
+}
+
+export type SoloGameId = 'snake' | 'memory' | 'reaction' | 'scramble' | 'typing';
+
+export interface SpotifySearchTrack {
+  id?: string;
+  name: string;
+  artists: string;
+  albumArt?: string;
+  previewUrl?: string | null;
+  spotifyUrl?: string;
+  durationMs?: number;
+}
+
+export interface ChatSendPayload {
+  text: string;
+  codeSnippet?: string;
+  stickerUrl?: string;
+  imageUrl?: string;
+  replyTo?: ChatReplyRef | null;
+  songData?: ChatSongData;
+  gameData?: ChatGameData;
+  pollData?: ChatPollData;
+  closesAt?: string | null;
+}
+
 export interface ChannelMessage {
   id: string;
   channelId: string;
   authorId: string;
   text: string;
+  msgType?: 'text' | 'song' | 'game' | 'join' | 'poll' | 'listentogether';
   stickerUrl?: string;
+  imageUrl?: string;
+  replyTo?: ChatReplyRef | null;
+  songData?: ChatSongData;
+  gameData?: ChatGameData;
+  pollData?: ChatPollData;
+  votes?: Record<string, string[]>;
+  closesAt?: string | null;
   codeSnippet?: string;
   createdAt: string;
   reactions: { emoji: string; count: number; reacted: boolean }[];
@@ -123,13 +208,27 @@ export interface ChatChannel {
   slug: string;
   topic: string;
   unreadCount: number;
+  memberCount?: number;
+  joined?: boolean;
+  isPrivate?: boolean;
+  createdBy?: string | null;
+  inviteCode?: string | null;
+  communityMods?: string[];
 }
 
 export interface DirectMessage {
   id: string;
   senderId: string;
   text: string;
+  msgType?: 'text' | 'song' | 'game' | 'join' | 'poll' | 'listentogether';
   stickerUrl?: string;
+  imageUrl?: string;
+  replyTo?: ChatReplyRef | null;
+  songData?: ChatSongData;
+  gameData?: ChatGameData;
+  pollData?: ChatPollData;
+  votes?: Record<string, string[]>;
+  closesAt?: string | null;
   createdAt: string;
 }
 

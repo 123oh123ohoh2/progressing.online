@@ -47,7 +47,7 @@ export default defineConfig(() => {
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
       proxy: {
         '/api': {
-          target: 'https://progress-p7ko.onrender.com',
+          target: 'https://progress-351h.onrender.com',
           changeOrigin: true,
           secure: true,
         },

@@ -2,6 +2,7 @@ import { MessageSquare, X } from 'lucide-react';
 import type { MakerProfile } from '../types/studio';
 import { splitOnlineAndOfflineMakers } from '../utils/studioLogic';
 import { MakerAvatar } from './MakerAvatar';
+import { DisplayBadgeIcon } from './UserBadges';
 
 interface RightOnlineRailProps {
   makers: MakerProfile[];
@@ -121,12 +122,16 @@ export function RightOnlineRail({
             <div className="flex items-center gap-2 min-w-0">
               <MakerAvatar maker={selectedMaker} size="md" showOnlineDot />
               <div className="min-w-0">
-                <div className="text-xs font-bold truncate">{selectedMaker.name}</div>
+                <div className="text-xs font-bold truncate flex items-center gap-0.5">
+                  <span className="truncate">{selectedMaker.name}</span>
+                  <DisplayBadgeIcon badgeId={selectedMaker.displayBadge} size={13} />
+                </div>
                 <div
                   className="text-[11px] font-mono-tabular truncate"
                   style={{ color: 'var(--studio-ink-muted)' }}
                 >
-                  @{selectedMaker.handle} · {selectedMaker.streakDays}d streak
+                  @{selectedMaker.handle} · {selectedMaker.streakDays}d ·{' '}
+                  {selectedMaker.followersCount ?? selectedMaker.followers?.length ?? 0} followers
                 </div>
               </div>
             </div>
@@ -145,8 +150,8 @@ export function RightOnlineRail({
           >
             {selectedMaker.bio}
           </p>
-          {selectedMaker.id !== currentUserId && (
-            <div className="space-y-1.5 pt-0.5">
+          <div className="space-y-1.5 pt-0.5">
+            {selectedMaker.id !== currentUserId && (
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -172,18 +177,21 @@ export function RightOnlineRail({
                   {selectedMaker.following ? 'Following' : 'Follow'}
                 </button>
               </div>
-              {onOpenProfile && (
-                <button
-                  type="button"
-                  onClick={() => onOpenProfile(selectedMaker.handle)}
-                  className="w-full py-1.5 px-2 rounded-lg border text-[11px] font-semibold studio-smooth cursor-pointer text-center"
-                  style={{ borderColor: 'var(--studio-border)' }}
-                >
-                  View Full Profile
-                </button>
-              )}
-            </div>
-          )}
+            )}
+            {onOpenProfile && (
+              <button
+                type="button"
+                onClick={() => onOpenProfile(selectedMaker.handle)}
+                className="w-full py-1.5 px-2 rounded-lg border text-[11px] font-semibold studio-smooth cursor-pointer text-center"
+                style={{
+                  borderColor: 'var(--studio-border)',
+                  backgroundColor: 'var(--studio-surface)',
+                }}
+              >
+                View Public Profile
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

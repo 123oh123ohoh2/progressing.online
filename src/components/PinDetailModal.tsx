@@ -14,6 +14,7 @@ import { tokenToStickerUrl } from '../utils/backendAdapter';
 import { MakerAvatar } from './MakerAvatar';
 import { PinSpecimenVisual } from './PinSpecimenVisual';
 import { StickerPicker } from './StickerPicker';
+import { DisplayBadgeIcon } from './UserBadges';
 
 interface PinDetailModalProps {
   pin: ProgressPin;
@@ -26,6 +27,7 @@ interface PinDetailModalProps {
   onAddComment: (pinId: string, text: string, stickerUrl?: string) => void;
   onToggleFollow: (makerId: string) => void;
   onOpenDM: (makerId: string) => void;
+  onOpenMaker?: (makerId: string) => void;
   onDeletePin?: (pinId: string) => void;
 }
 
@@ -90,6 +92,7 @@ export function PinDetailModal({
   onAddComment,
   onToggleFollow,
   onOpenDM,
+  onOpenMaker,
   onDeletePin,
 }: PinDetailModalProps) {
   const [commentText, setCommentText] = useState('');
@@ -260,10 +263,17 @@ export function PinDetailModal({
             className="px-5 py-3.5 border-b flex items-center justify-between gap-3"
             style={{ borderColor: 'var(--studio-border)' }}
           >
-            <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => onOpenMaker?.(author?.handle ?? pin.authorId)}
+              className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-85 studio-smooth cursor-pointer"
+            >
               <MakerAvatar maker={author} size="md" />
               <div className="min-w-0">
-                <div className="text-sm font-semibold truncate">{author?.name ?? pin.authorId}</div>
+                <div className="text-sm font-semibold truncate flex items-center">
+                  <span className="truncate">{author?.name ?? pin.authorId}</span>
+                  <DisplayBadgeIcon badgeId={author?.displayBadge} size={15} />
+                </div>
                 <div
                   className="text-xs font-mono-tabular truncate"
                   style={{ color: 'var(--studio-ink-muted)' }}
@@ -271,7 +281,7 @@ export function PinDetailModal({
                   @{author?.handle ?? pin.authorId} · {pin.createdAt}
                 </div>
               </div>
-            </div>
+            </button>
 
             <div className="flex items-center gap-2 shrink-0">
               {author && author.id !== currentUserId && (

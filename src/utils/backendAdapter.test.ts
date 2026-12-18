@@ -3,12 +3,17 @@ import test from 'node:test';
 import {
   buildSafeRichPostHtml,
   encodeStickerMessage,
+  extractFirstHttpUrl,
   extractStickerFromText,
   htmlToReadableText,
   makeDmRoomId,
+  mapBackendConversationToDmThread,
+  mapBackendMessageToChannelMessage,
   mapBackendPostToPin,
+  mapBackendRoomToChannel,
   normalizeBackendCategory,
   parseBackendPostContent,
+  parseRichMessageSegments,
   stickerUrlToToken,
   textToSafeHtml,
 } from './backendAdapter';
@@ -117,3 +122,108 @@ test('makeDmRoomId sorts usernames deterministically', () => {
   assert.equal(makeDmRoomId('zeta', 'alpha'), 'dm:alpha:zeta');
   assert.equal(makeDmRoomId('alpha', 'zeta'), 'dm:alpha:zeta');
 });
+
+test('chat mappers preserve imageUrl separately from stickers alongside replyTo, songData, and gameData', () => {
+  const chMsg = mapBackendMessageToChannelMessage(
+    {
+      id: 'm-1',
+      room: 'global',
+      author: 'alex',
+      msgType: 'song',
+      body: 'listening now',
+      image: 'https://example.com/photo.jpg',
+      replyTo: { id: 'm-0', author: 'mara', body: 'what track?' },
+      songData: { name: 'Nights', artists: 'Frank Ocean' },
+      time: '2026-12-17T18:00:00Z',
+    },
+    'own'
+  );
+  assert.equal(chMsg.imageUrl, 'https://example.com/photo.jpg');
+  assert.equal(chMsg.stickerUrl, undefined);
+  assert.equal(chMsg.replyTo?.author, 'mara');
+  assert.equal(chMsg.songData?.name, 'Nights');
+
+  const dm = mapBackendConversationToDmThread(
+    { room: 'dm:alex:own', with: 'alex' },
+    [
+      {
+        id: 'm-2',
+        room: 'dm:alex:own',
+        author: 'own',
+        msgType: 'game',
+        body: '🎮 Would you rather…',
+        gameData: {
+          gameType: 'wyr',
+          prompt: 'Would you rather…',
+          optionA: 'Coffee',
+          optionB: 'Tea',
+        },
+        time: '2026-12-17T18:05:00Z',
+      },
+    ]
+  );
+  assert.equal(dm.messages[0]?.msgType, 'game');
+  assert.equal(dm.messages[0]?.gameData?.optionA, 'Coffee');
+});
+
+test('parseRichMessageSegments splits @mentions and https links without eating punctuation', () => {
+  const segs = parseRichMessageSegments(
+    'Hey @mara, check https://progressing.online/chat.html?invite=abc! Also ping @alex.dev.'
+  );
+  assert.deepEqual(
+    segs.filter((s) => s.type !== 'text'),
+    [
+      { type: 'mention', handle: 'mara', raw: '@mara' },
+      { type: 'url', url: 'https://progressing.online/chat.html?invite=abc' },
+      { type: 'mention', handle: 'alex.dev', raw: '@alex.dev' },
+    ]
+  );
+  assert.equal(
+    extractFirstHttpUrl('Look at https://example.com/demo).'),
+    'https://example.com/demo'
+  );
+});
+
+test('mapBackendMessageToChannelMessage preserves pollData, votes, and closesAt', () => {
+  const pollMsg = mapBackendMessageToChannelMessage(
+    {
+      id: 'm-poll',
+      room: 'global',
+      author: 'own',
+      type: 'poll',
+      body: '📊 Best theme?',
+      pollData: { question: 'Best theme?', options: ['Linen', 'Matcha'] },
+      votes: { '0': ['own'], '1': ['mara', 'alex'] },
+      closesAt: '2026-12-20T12:00:00Z',
+    },
+    'own'
+  );
+  assert.equal(pollMsg.msgType, 'poll');
+  assert.deepEqual(pollMsg.pollData?.options, ['Linen', 'Matcha']);
+  assert.equal(pollMsg.votes?.['1']?.length, 2);
+  assert.equal(pollMsg.closesAt, '2026-12-20T12:00:00Z');
+});
+
+test('mapBackendRoomToChannel preserves community join status, invite code, and privacy', () => {
+  const channel = mapBackendRoomToChannel({
+    room: 'book-club',
+    label: '#Book Club',
+    topic: 'Weekly chapters',
+    memberCount: 14,
+    joined: true,
+    isPrivate: true,
+    createdBy: 'own',
+    inviteCode: 'inv-xyz',
+    communityMods: ['mara'],
+  });
+  assert.equal(channel.id, 'book-club');
+  assert.equal(channel.slug, 'Book Club');
+  assert.equal(channel.memberCount, 14);
+  assert.equal(channel.joined, true);
+  assert.equal(channel.isPrivate, true);
+  assert.equal(channel.createdBy, 'own');
+  assert.equal(channel.inviteCode, 'inv-xyz');
+  assert.deepEqual(channel.communityMods, ['mara']);
+});
+
+

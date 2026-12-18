@@ -7,8 +7,16 @@ import type {
   BackendPost,
   BackendUser,
 } from '../utils/backendAdapter';
+import type {
+  ChatGameData,
+  ChatPollData,
+  ChatReplyRef,
+  ChatSongData,
+  LinkPreviewData,
+  SpotifySearchTrack,
+} from '../types/studio';
 
-const BACKEND_RENDER_URL = 'https://progress-p7ko.onrender.com';
+const BACKEND_RENDER_URL = 'https://progress-351h.onrender.com';
 const AUTH_TOKEN_KEY = 'progress:authToken';
 const USERNAME_KEY = 'progress:currentUsername';
 const SESSION_COOKIE_TOKEN = 'progress_session_token';
@@ -430,6 +438,12 @@ export async function sendChatMessageRest(payload: {
   author: string;
   body: string;
   image?: string | null;
+  replyTo?: ChatReplyRef | null;
+  msgType?: 'song' | 'game' | 'poll';
+  songData?: ChatSongData;
+  gameData?: ChatGameData;
+  pollData?: ChatPollData;
+  closesAt?: string | null;
 }) {
   return apiRequest<BackendChatMessage>('/api/chat/messages', {
     method: 'POST',
@@ -440,6 +454,101 @@ export async function sendChatMessageRest(payload: {
       ...payload,
     }),
   });
+}
+
+export async function voteChatPoll(
+  messageId: string,
+  optionIndex: number
+): Promise<{ ok: boolean; votes?: Record<string, string[]>; error?: string | null }> {
+  const res = await apiRequest<{ ok?: boolean; votes?: Record<string, string[]> }>(
+    `/api/chat/messages/${encodeURIComponent(messageId)}/vote`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ optionIndex }),
+    }
+  );
+  return {
+    ok: res.ok,
+    votes: res.data?.votes,
+    error: res.error,
+  };
+}
+
+export async function fetchChatRooms(): Promise<BackendChatRoom[]> {
+  const res = await apiRequest<BackendChatRoom[]>('/api/chat/rooms');
+  return res.ok && Array.isArray(res.data) ? res.data : [];
+}
+
+export async function createChatRoom(payload: {
+  name: string;
+  label: string;
+  topic?: string;
+  isPrivate?: boolean;
+}): Promise<{ ok: true; room: BackendChatRoom } | { ok: false; error: string }> {
+  const res = await apiRequest<BackendChatRoom & { error?: string }>('/api/chat/rooms', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (res.ok && res.data && !res.data.error) {
+    return { ok: true, room: res.data };
+  }
+  return { ok: false, error: res.data?.error || res.error || 'Could not create room.' };
+}
+
+export async function joinChatRoom(roomId: string): Promise<boolean> {
+  const res = await apiRequest<{ ok?: boolean }>(
+    `/api/chat/rooms/${encodeURIComponent(roomId)}/join`,
+    { method: 'POST' }
+  );
+  return res.ok;
+}
+
+export async function leaveChatRoom(roomId: string): Promise<boolean> {
+  const res = await apiRequest<{ ok?: boolean }>(
+    `/api/chat/rooms/${encodeURIComponent(roomId)}/leave`,
+    { method: 'POST' }
+  );
+  return res.ok;
+}
+
+export async function generateRoomInvite(roomId: string): Promise<string | null> {
+  const res = await apiRequest<{ code?: string }>(
+    `/api/chat/rooms/${encodeURIComponent(roomId)}/invite`,
+    { method: 'POST' }
+  );
+  return res.ok && res.data?.code ? res.data.code : null;
+}
+
+export async function fetchInviteInfo(code: string): Promise<{
+  room?: string;
+  label?: string;
+  topic?: string;
+  error?: string;
+} | null> {
+  const res = await apiRequest<{
+    room?: string;
+    label?: string;
+    topic?: string;
+    error?: string;
+  }>(`/api/invite/${encodeURIComponent(code)}`);
+  return res.data ?? (res.error ? { error: res.error } : null);
+}
+
+export async function acceptRoomInvite(code: string): Promise<{ ok: boolean; room?: string }> {
+  const res = await apiRequest<{ ok?: boolean; room?: string }>(
+    `/api/invite/${encodeURIComponent(code)}/accept`,
+    { method: 'POST' }
+  );
+  return { ok: Boolean(res.ok && res.data?.ok), room: res.data?.room };
+}
+
+export async function fetchLinkPreview(url: string): Promise<LinkPreviewData | null> {
+  const res = await apiRequest<{ preview?: LinkPreviewData | null }>(
+    `/api/link-preview?url=${encodeURIComponent(url)}`
+  );
+  return res.ok && res.data?.preview ? res.data.preview : null;
 }
 
 export async function reactChatMessage(messageId: string, emoji: string) {
@@ -471,3 +580,270 @@ export function createChatWebSocket(room: string, token: string): WebSocket {
     `${WS_BASE}/ws/chat?token=${encodeURIComponent(token)}&room=${encodeURIComponent(room)}`
   );
 }
+
+export interface BackendUserStats {
+  totalPosts: number;
+  totalWords: number;
+  totalLikes: number;
+  followers: number;
+  longestStreak: number;
+  postsByDay: Record<string, number>;
+  topPost?: { id: string; title?: string; likes: number } | null;
+}
+
+export async function fetchUserStats(username: string): Promise<BackendUserStats | null> {
+  const res = await apiRequest<BackendUserStats>(
+    `/api/users/${encodeURIComponent(username)}/stats`
+  );
+  return res.ok ? res.data : null;
+}
+
+export async function fetchUserByIdOrUsername(
+  idOrUsername: string,
+  backendId?: string
+): Promise<BackendUser | null> {
+  if (backendId) {
+    const res = await apiRequest<BackendUser>(`/api/users/${encodeURIComponent(backendId)}`);
+    if (res.ok && res.data) return res.data;
+  }
+  const byQuery = await apiRequest<BackendUser | BackendUser[]>(
+    `/api/users?username=${encodeURIComponent(idOrUsername)}`
+  );
+  if (byQuery.ok && byQuery.data) {
+    return Array.isArray(byQuery.data) ? byQuery.data[0] ?? null : byQuery.data;
+  }
+  return null;
+}
+
+export async function fetchUserPosts(username: string): Promise<BackendPost[]> {
+  const res = await apiRequest<BackendPost[]>(
+    `/api/posts?author=${encodeURIComponent(username)}`
+  );
+  return res.ok && Array.isArray(res.data) ? res.data : [];
+}
+
+export async function changeLivePassword(currentPassword: string, newPassword: string) {
+  return apiRequest<{ ok?: boolean; error?: string }>('/api/account/password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+}
+
+export async function deleteLiveAccount(userId: string): Promise<boolean> {
+  const res = await apiRequest(`/api/users/${encodeURIComponent(userId)}`, {
+    method: 'DELETE',
+  });
+  return res.ok;
+}
+
+export async function fetchSpotifyStatus(): Promise<{ configured: boolean } | null> {
+  const res = await apiRequest<{ configured: boolean }>('/api/spotify/status');
+  return res.ok ? res.data : null;
+}
+
+export function getSpotifyConnectUrl(userId: string): string {
+  return `${BACKEND_RENDER_URL}/api/spotify/login?userId=${encodeURIComponent(userId)}`;
+}
+
+export async function disconnectSpotify(userId: string): Promise<BackendUser | null> {
+  const res = await apiRequest<BackendUser>(
+    `/api/users/${encodeURIComponent(userId)}/spotify/disconnect`,
+    { method: 'POST' }
+  );
+  return res.ok ? res.data : null;
+}
+
+export interface SpotifyNowPlayingTrack {
+  isPlaying?: boolean;
+  trackName?: string;
+  artistNames?: string;
+  artistName?: string;
+  albumName?: string;
+  albumArt?: string;
+  trackUrl?: string;
+  progressMs?: number;
+  durationMs?: number;
+  fetchedAt?: number;
+}
+
+export interface SpotifyNowPlayingResponse {
+  playing?: SpotifyNowPlayingTrack | null;
+}
+
+export async function fetchSpotifyNowPlaying(
+  userId: string
+): Promise<SpotifyNowPlayingResponse | null> {
+  const res = await apiRequest<SpotifyNowPlayingResponse>(
+    `/api/users/${encodeURIComponent(userId)}/spotify/now-playing`
+  );
+  if (!res.ok || !res.data) return null;
+  if (res.data.playing && typeof res.data.playing.fetchedAt !== 'number') {
+    res.data.playing.fetchedAt = Date.now();
+  }
+  return res.data;
+}
+
+export async function searchSpotifyTracks(
+  query: string,
+  limit = 5
+): Promise<{ tracks: SpotifySearchTrack[]; error?: string }> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) return { tracks: [] };
+  const res = await apiRequest<{ tracks?: SpotifySearchTrack[] }>(
+    `/api/spotify/search?q=${encodeURIComponent(trimmed)}&limit=${limit}`
+  );
+  if (!res.ok || !res.data) {
+    return { tracks: [], error: res.error || 'Spotify search unavailable' };
+  }
+  const tracks = Array.isArray(res.data.tracks)
+    ? res.data.tracks.map((t) => ({
+        ...t,
+        spotifyUrl: t.spotifyUrl || (t as unknown as { trackUrl?: string }).trackUrl,
+      }))
+    : [];
+  return { tracks };
+}
+
+export interface ListenSession {
+  id: string;
+  hostId?: string;
+  hostUsername: string;
+  trackUri?: string;
+  trackName?: string;
+  artistNames?: string;
+  albumArt?: string;
+  isPlaying?: boolean;
+  progressMs?: number;
+  durationMs?: number;
+  participants: string[];
+  updatedAt?: string;
+}
+
+export async function fetchListenSessions(): Promise<ListenSession[]> {
+  const res = await apiRequest<ListenSession[]>('/api/listen/sessions');
+  return res.ok && Array.isArray(res.data) ? res.data : [];
+}
+
+export async function createListenSession(hostId: string): Promise<ListenSession | null> {
+  const res = await apiRequest<ListenSession>('/api/listen/sessions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ hostId }),
+  });
+  return res.ok ? res.data : null;
+}
+
+export async function joinListenSession(
+  sessionId: string,
+  userId: string
+): Promise<ListenSession | null> {
+  const res = await apiRequest<ListenSession>(
+    `/api/listen/sessions/${encodeURIComponent(sessionId)}/join`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId }),
+    }
+  );
+  return res.ok ? res.data : null;
+}
+
+export async function leaveListenSession(sessionId: string, userId: string): Promise<boolean> {
+  const res = await apiRequest(
+    `/api/listen/sessions/${encodeURIComponent(sessionId)}/leave`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId }),
+    }
+  );
+  return res.ok;
+}
+
+export async function endListenSession(sessionId: string, userId: string): Promise<boolean> {
+  const res = await apiRequest(
+    `/api/listen/sessions/${encodeURIComponent(sessionId)}/end`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId }),
+    }
+  );
+  return res.ok;
+}
+
+export async function syncMeToListenSession(
+  sessionId: string,
+  userId: string
+): Promise<{ synced: boolean; reason?: string }> {
+  const res = await apiRequest<{ synced?: boolean; reason?: string }>(
+    `/api/listen/sessions/${encodeURIComponent(sessionId)}/sync-me`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId }),
+    }
+  );
+  if (res.ok && res.data) {
+    return { synced: Boolean(res.data.synced), reason: res.data.reason };
+  }
+  return { synced: false, reason: res.error || "Couldn't sync with Spotify." };
+}
+
+export async function connectRobloxAccount(userId: string, username: string) {
+  return apiRequest<BackendUser>(`/api/users/${encodeURIComponent(userId)}/roblox`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username }),
+  });
+}
+
+export async function disconnectRobloxAccount(userId: string): Promise<BackendUser | null> {
+  const res = await apiRequest<BackendUser>(
+    `/api/users/${encodeURIComponent(userId)}/roblox`,
+    { method: 'DELETE' }
+  );
+  return res.ok ? res.data : null;
+}
+
+export interface RobloxPresenceResponse {
+  robloxUsername?: string;
+  avatarUrl?: string;
+  presence?: {
+    inGame?: boolean;
+    gameName?: string;
+    gameUrl?: string;
+    gameIconUrl?: string;
+  } | null;
+}
+
+export async function fetchRobloxPresence(
+  userId: string
+): Promise<RobloxPresenceResponse | null> {
+  const res = await apiRequest<RobloxPresenceResponse>(
+    `/api/users/${encodeURIComponent(userId)}/roblox/presence`
+  );
+  return res.ok ? res.data : null;
+}
+
+export interface SteamNowPlayingResponse {
+  steamName?: string;
+  avatarUrl?: string;
+  playing?: {
+    gameId?: string | number;
+    gameName?: string;
+    gameUrl?: string;
+  } | null;
+}
+
+export async function fetchSteamNowPlaying(
+  userId: string
+): Promise<SteamNowPlayingResponse | null> {
+  const res = await apiRequest<SteamNowPlayingResponse>(
+    `/api/users/${encodeURIComponent(userId)}/steam/now-playing`
+  );
+  return res.ok ? res.data : null;
+}
+
+

@@ -9,6 +9,7 @@ import type {
 import { getCardRadiusClass, isPinSavedAnywhere } from '../utils/studioLogic';
 import { MakerAvatar } from './MakerAvatar';
 import { PinSpecimenVisual } from './PinSpecimenVisual';
+import { DisplayBadgeIcon } from './UserBadges';
 
 interface PinCardProps {
   pin: ProgressPin;
@@ -159,13 +160,14 @@ export function PinCard({
           <button
             type="button"
             onClick={() => author && onOpenMaker(author.id)}
-            className="inline-flex items-center gap-2 min-w-0 hover:opacity-80 studio-smooth cursor-pointer"
+            className="inline-flex items-center gap-1.5 min-w-0 hover:opacity-80 studio-smooth cursor-pointer"
             aria-label={`View profile for ${author?.name ?? 'maker'}`}
           >
             <MakerAvatar maker={author} size="xs" />
             <span className="truncate font-medium" style={{ color: 'var(--studio-ink)' }}>
               @{author?.handle ?? 'maker'}
             </span>
+            <DisplayBadgeIcon badgeId={author?.displayBadge} size={13} />
           </button>
 
           <div className="flex items-center gap-1.5 shrink-0 font-mono-tabular text-[11px]">
