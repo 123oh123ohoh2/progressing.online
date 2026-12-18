@@ -3,15 +3,18 @@ import test from 'node:test';
 import {
   buildSafeRichPostHtml,
   encodeStickerMessage,
-  extractFirstHttpUrl,
   extractStickerFromText,
+  formatClockTime,
+  formatInstagramLastActive,
+  getActiveMentionQuery,
   htmlToReadableText,
   makeDmRoomId,
   mapBackendConversationToDmThread,
   mapBackendMessageToChannelMessage,
   mapBackendPostToPin,
-  mapBackendRoomToChannel,
+  mergeDmThreadReadState,
   normalizeBackendCategory,
+  normalizeRobloxPresence,
   parseBackendPostContent,
   parseRichMessageSegments,
   stickerUrlToToken,
@@ -166,64 +169,253 @@ test('chat mappers preserve imageUrl separately from stickers alongside replyTo,
   assert.equal(dm.messages[0]?.gameData?.optionA, 'Coffee');
 });
 
-test('parseRichMessageSegments splits @mentions and https links without eating punctuation', () => {
-  const segs = parseRichMessageSegments(
-    'Hey @mara, check https://progressing.online/chat.html?invite=abc! Also ping @alex.dev.'
-  );
-  assert.deepEqual(
-    segs.filter((s) => s.type !== 'text'),
-    [
-      { type: 'mention', handle: 'mara', raw: '@mara' },
-      { type: 'url', url: 'https://progressing.online/chat.html?invite=abc' },
-      { type: 'mention', handle: 'alex.dev', raw: '@alex.dev' },
-    ]
+test('formatInstagramLastActive formats online and offline last-active timestamps like Instagram', () => {
+  const now = Date.parse('2026-12-18T12:00:00Z');
+  assert.equal(formatInstagramLastActive({ online: true }, now), 'Active now');
+  assert.equal(
+    formatInstagramLastActive({ online: true, statusText: 'away' }, now),
+    'Away'
   );
   assert.equal(
-    extractFirstHttpUrl('Look at https://example.com/demo).'),
-    'https://example.com/demo'
+    formatInstagramLastActive(
+      { online: false, lastActive: '2026-12-18T11:55:00Z' },
+      now
+    ),
+    'Active 5m ago'
+  );
+  assert.equal(
+    formatInstagramLastActive(
+      { online: false, lastActive: '2026-12-18T09:00:00Z' },
+      now
+    ),
+    'Active 3h ago'
+  );
+  assert.equal(
+    formatInstagramLastActive(
+      { online: false, lastActive: '2026-12-17T11:00:00Z' },
+      now
+    ),
+    'Active yesterday'
+  );
+  assert.equal(
+    formatInstagramLastActive({ online: false, statusText: 'last seen 1h ago' }, now),
+    'Active 1h ago'
   );
 });
 
-test('mapBackendMessageToChannelMessage preserves pollData, votes, and closesAt', () => {
-  const pollMsg = mapBackendMessageToChannelMessage(
-    {
-      id: 'm-poll',
-      room: 'global',
-      author: 'own',
-      type: 'poll',
-      body: '📊 Best theme?',
-      pollData: { question: 'Best theme?', options: ['Linen', 'Matcha'] },
-      votes: { '0': ['own'], '1': ['mara', 'alex'] },
-      closesAt: '2026-12-20T12:00:00Z',
-    },
+test('parseRichMessageSegments splits @username mentions and URLs accurately without false positives', () => {
+  const segments = parseRichMessageSegments(
+    'Hey @kaelen, check https://progressing.online/u/nadia with @nadia.v2.'
+  );
+  assert.deepEqual(segments, [
+    { type: 'text', text: 'Hey ' },
+    { type: 'mention', handle: 'kaelen' },
+    { type: 'text', text: ', check ' },
+    { type: 'url', url: 'https://progressing.online/u/nadia' },
+    { type: 'text', text: ' with ' },
+    { type: 'mention', handle: 'nadia.v2' },
+    { type: 'text', text: '.' },
+  ]);
+
+  const emailSegments = parseRichMessageSegments('reach out to sora@example.com');
+  assert.equal(
+    emailSegments.some((s) => s.type === 'mention'),
+    false
+  );
+});
+
+test('getActiveMentionQuery detects active @mention autocomplete queries', () => {
+  assert.deepEqual(getActiveMentionQuery('hello @kae'), {
+    query: 'kae',
+    startIndex: 6,
+    endIndex: 10,
+  });
+  assert.deepEqual(getActiveMentionQuery('@'), {
+    query: '',
+    startIndex: 0,
+    endIndex: 1,
+  });
+  assert.equal(getActiveMentionQuery('email@domain.com'), null);
+  assert.equal(getActiveMentionQuery('hello world'), null);
+});
+
+test('mapBackendConversationToDmThread resolves seenByPeer from readBy or seen', () => {
+  const dm = mapBackendConversationToDmThread(
+    { room: 'dm:alex:own', with: 'alex' },
+    [
+      {
+        id: 'm-seen',
+        room: 'dm:alex:own',
+        author: 'own',
+        body: 'did you see this?',
+        readBy: ['own', 'alex'],
+        time: '2026-12-18T10:00:00Z',
+      },
+      {
+        id: 'm-unseen',
+        room: 'dm:alex:own',
+        author: 'own',
+        body: 'hello?',
+        readBy: ['own'],
+        time: '2026-12-18T10:05:00Z',
+      },
+    ],
     'own'
   );
-  assert.equal(pollMsg.msgType, 'poll');
-  assert.deepEqual(pollMsg.pollData?.options, ['Linen', 'Matcha']);
-  assert.equal(pollMsg.votes?.['1']?.length, 2);
-  assert.equal(pollMsg.closesAt, '2026-12-20T12:00:00Z');
+  assert.equal(dm.messages[0]?.seenByPeer, true);
+  assert.equal(dm.messages[1]?.seenByPeer, false);
 });
 
-test('mapBackendRoomToChannel preserves community join status, invite code, and privacy', () => {
-  const channel = mapBackendRoomToChannel({
-    room: 'book-club',
-    label: '#Book Club',
-    topic: 'Weekly chapters',
-    memberCount: 14,
-    joined: true,
-    isPrivate: true,
-    createdBy: 'own',
-    inviteCode: 'inv-xyz',
-    communityMods: ['mara'],
+test('normalizeRobloxPresence handles in-game, hidden game, Studio, online, and null presence', () => {
+  assert.equal(normalizeRobloxPresence(null), null);
+
+  const inGameNamed = normalizeRobloxPresence({
+    connected: true,
+    robloxUsername: 'o_whr',
+    profileUrl: 'https://www.roblox.com/users/286207097/profile',
+    presence: {
+      inGame: true,
+      gameName: 'Adopt Me!',
+      placeId: 920587237,
+    },
   });
-  assert.equal(channel.id, 'book-club');
-  assert.equal(channel.slug, 'Book Club');
-  assert.equal(channel.memberCount, 14);
-  assert.equal(channel.joined, true);
-  assert.equal(channel.isPrivate, true);
-  assert.equal(channel.createdBy, 'own');
-  assert.equal(channel.inviteCode, 'inv-xyz');
-  assert.deepEqual(channel.communityMods, ['mara']);
+  assert.equal(inGameNamed?.state, 'in_game');
+  assert.equal(inGameNamed?.gameName, 'Adopt Me!');
+  assert.equal(inGameNamed?.inlineLabel, 'Playing Adopt Me!');
+  assert.equal(inGameNamed?.gameUrl, 'https://www.roblox.com/games/920587237');
+
+  const inGameHidden = normalizeRobloxPresence({
+    connected: true,
+    robloxUsername: 'o_whr',
+    presence: {
+      userPresenceType: 2,
+      lastLocation: 'Playing',
+    },
+  });
+  assert.equal(inGameHidden?.state, 'in_game');
+  assert.equal(inGameHidden?.gameName, null);
+  assert.equal(inGameHidden?.inlineLabel, 'Playing Roblox');
+
+  const inStudio = normalizeRobloxPresence({
+    connected: true,
+    presence: {
+      userPresenceType: 3,
+      lastLocation: 'My Obby Place',
+    },
+  });
+  assert.equal(inStudio?.state, 'in_studio');
+  assert.equal(inStudio?.inlineLabel, 'In Roblox Studio — My Obby Place');
+
+  const onlineWeb = normalizeRobloxPresence({
+    connected: true,
+    presence: {
+      userPresenceType: 1,
+      lastLocation: 'Website',
+    },
+  });
+  assert.equal(onlineWeb?.state, 'online');
+  assert.equal(onlineWeb?.inlineLabel, 'Online on Roblox');
+
+  const offlineNull = normalizeRobloxPresence({
+    connected: true,
+    robloxUsername: 'o_whr',
+    presence: null,
+  });
+  assert.equal(offlineNull?.state, 'offline');
+  assert.equal(offlineNull?.inlineLabel, null);
 });
+
+test('formatClockTime converts 24-hour and ISO times into 12-hour AM/PM format', () => {
+  assert.equal(formatClockTime('14:09'), '2:09 PM');
+  assert.equal(formatClockTime('09:20'), '9:20 AM');
+  assert.equal(formatClockTime('00:05'), '12:05 AM');
+  assert.equal(formatClockTime('12:30'), '12:30 PM');
+  assert.equal(formatClockTime('Yesterday'), 'Yesterday');
+  assert.equal(formatClockTime('2:09 pm'), '2:09 PM');
+  assert.match(formatClockTime('2026-12-18T15:07:00Z'), /^\d{1,2}:07 (AM|PM)$/);
+});
+
+test('mapBackendConversationToDmThread resolves seenBy, isRead, readAt, case-insensitive readers, and peerLastReadAt cursor', () => {
+  const dm = mapBackendConversationToDmThread(
+    {
+      room: 'dm:Alex:Own',
+      with: 'Alex',
+      lastReadBy: { alex: '2026-12-18T10:02:00Z' },
+    },
+    [
+      {
+        id: 'm-cursor',
+        room: 'dm:Alex:Own',
+        author: 'Own',
+        body: 'covered by cursor',
+        time: '2026-12-18T10:01:00Z',
+      },
+      {
+        id: 'm-seenby',
+        room: 'dm:Alex:Own',
+        author: 'Own',
+        body: 'seenBy list',
+        seenBy: ['own', 'ALEX'],
+        readAt: '14:09',
+        time: '2026-12-18T10:05:00Z',
+      },
+      {
+        id: 'm-isread',
+        room: 'dm:Alex:Own',
+        author: 'Own',
+        body: 'isRead boolean',
+        isRead: true,
+        time: '2026-12-18T10:06:00Z',
+      },
+      {
+        id: 'm-unread',
+        room: 'dm:Alex:Own',
+        author: 'Own',
+        body: 'still unread',
+        seenBy: ['OWN'],
+        time: '2026-12-18T10:10:00Z',
+      },
+    ],
+    'own'
+  );
+  assert.equal(dm.messages[0]?.seenByPeer, true);
+  assert.match(dm.messages[0]?.seenAt || '', /^\d{1,2}:02 (AM|PM)$/);
+  assert.equal(dm.messages[1]?.seenByPeer, true);
+  assert.equal(dm.messages[1]?.seenAt, '2:09 PM');
+  assert.equal(dm.messages[2]?.seenByPeer, true);
+  assert.equal(dm.messages[3]?.seenByPeer, false);
+});
+
+test('mergeDmThreadReadState preserves local seenByPeer/seenAt and upgrades false to true', () => {
+  const existing = {
+    id: 'dm:alex:own',
+    participantId: 'alex',
+    unreadCount: 0,
+    lastReadAt: '2:10 PM',
+    messages: [
+      { id: 'm1', senderId: 'own', text: 'first', createdAt: '2:00 PM', seenByPeer: true, seenAt: '2:05 PM' },
+      { id: 'm2', senderId: 'own', text: 'second', createdAt: '2:06 PM', seenByPeer: false },
+    ],
+  };
+  const incoming = {
+    id: 'dm:alex:own',
+    participantId: 'alex',
+    unreadCount: 0,
+    messages: [
+      { id: 'm1', senderId: 'own', text: 'first', createdAt: '2:00 PM', seenByPeer: false },
+      { id: 'm2', senderId: 'own', text: 'second', createdAt: '2:06 PM', seenByPeer: true, seenAt: '2:11 PM' },
+      { id: 'm3', senderId: 'alex', text: 'reply', createdAt: '2:12 PM', seenByPeer: false },
+    ],
+  };
+  const merged = mergeDmThreadReadState(existing, incoming);
+  assert.equal(merged.lastReadAt, '2:10 PM');
+  assert.equal(merged.messages[0]?.seenByPeer, true);
+  assert.equal(merged.messages[0]?.seenAt, '2:05 PM');
+  assert.equal(merged.messages[1]?.seenByPeer, true);
+  assert.equal(merged.messages[1]?.seenAt, '2:11 PM');
+  assert.equal(merged.messages[2]?.id, 'm3');
+});
+
+
 
 

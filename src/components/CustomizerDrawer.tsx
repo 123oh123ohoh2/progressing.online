@@ -1,5 +1,7 @@
-import { RotateCcw, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { RotateCcw, Volume2, X } from 'lucide-react';
 import { ACCENT_PRESETS, DEFAULT_PREFERENCES, STUDIO_THEMES } from '../data/seedData';
+import { getSoundConfig, playSound, setSoundConfig } from '../utils/soundEffects';
 import type {
   CardDensityPreset,
   CardRadiusPreset,
@@ -24,6 +26,21 @@ export function CustomizerDrawer({
   onSelectTheme,
   onReset,
 }: CustomizerDrawerProps) {
+  const [soundConfig, setSoundConfigState] = useState(() => getSoundConfig());
+
+  useEffect(() => {
+    const handleSoundChange = (e: Event) => {
+      const custom = e as CustomEvent<{ enabled: boolean; volume: number }>;
+      if (custom.detail) {
+        setSoundConfigState(getSoundConfig());
+      }
+    };
+    window.addEventListener('studio-sound-config-changed', handleSoundChange);
+    return () => {
+      window.removeEventListener('studio-sound-config-changed', handleSoundChange);
+    };
+  }, []);
+
   if (!open) return null;
 
   return (
@@ -227,7 +244,7 @@ export function CustomizerDrawer({
           {/* Layout Toggles */}
           <section className="space-y-3 pt-2 border-t" style={{ borderColor: 'var(--studio-border)' }}>
             <label className="flex items-center justify-between gap-3 text-sm cursor-pointer">
-              <span>Show Daily Prompt & Live Event</span>
+              <span>Show Announcement & Live Event</span>
               <input
                 type="checkbox"
                 checked={preferences.showPromptBanner}
@@ -246,6 +263,90 @@ export function CustomizerDrawer({
                 style={{ color: 'var(--studio-accent)' }}
               />
             </label>
+          </section>
+
+          {/* Sound Effects Controls & Audio Preview */}
+          <section className="space-y-3 pt-3 border-t" style={{ borderColor: 'var(--studio-border)' }}>
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-xs font-semibold uppercase tracking-wider opacity-70">
+                  Audio & Sound Effects
+                </h3>
+                <p className="text-[11px]" style={{ color: 'var(--studio-ink-muted)' }}>
+                  Discord-style audio cues for messages, DMs, & reactions
+                </p>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={soundConfig.enabled}
+                  onChange={(e) => {
+                    const updated = setSoundConfig({ enabled: e.target.checked });
+                    setSoundConfigState(updated);
+                    if (updated.enabled) playSound('send', true);
+                  }}
+                  className="w-4 h-4 accent-current cursor-pointer"
+                  style={{ color: 'var(--studio-accent)' }}
+                />
+              </label>
+            </div>
+
+            {soundConfig.enabled && (
+              <div className="space-y-3 pt-1">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span style={{ color: 'var(--studio-ink-muted)' }}>Volume</span>
+                    <span className="font-mono-tabular font-medium">
+                      {Math.round(soundConfig.volume * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    value={soundConfig.volume}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      const updated = setSoundConfig({ volume: val });
+                      setSoundConfigState(updated);
+                    }}
+                    className="w-full accent-current h-1.5 rounded-lg cursor-pointer"
+                    style={{ color: 'var(--studio-accent)' }}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium" style={{ color: 'var(--studio-ink-muted)' }}>
+                    Preview Sound Effects
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {[
+                      { id: 'send' as const, label: 'Send' },
+                      { id: 'receive' as const, label: 'Receive' },
+                      { id: 'dm' as const, label: 'Direct Msg' },
+                      { id: 'reaction' as const, label: 'Reaction' },
+                      { id: 'listen_together' as const, label: 'Music Sync' },
+                      { id: 'notification' as const, label: 'Alert' },
+                    ].map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => playSound(item.id, true)}
+                        className="px-2 py-1.5 rounded-lg border text-[11px] font-medium flex items-center justify-center gap-1 hover:opacity-85 cursor-pointer studio-smooth"
+                        style={{
+                          borderColor: 'var(--studio-border)',
+                          backgroundColor: 'var(--studio-surface-muted)',
+                        }}
+                      >
+                        <Volume2 size={11} className="opacity-70" />
+                        <span>{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
           </section>
         </div>
 

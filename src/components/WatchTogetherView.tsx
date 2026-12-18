@@ -376,7 +376,11 @@ export function WatchTogetherView({
                   <div className="flex -space-x-1.5">
                     {watchers.map((w) => (
                       <span key={w.id} title={`${w.name} (@${w.handle})`}>
-                        <MakerAvatar maker={w} size="sm" />
+                        <MakerAvatar
+                          maker={w}
+                          size="sm"
+                          showListeningRing={false}
+                        />
                       </span>
                     ))}
                   </div>
@@ -472,20 +476,12 @@ export function WatchTogetherView({
                   </p>
                 )}
                 {msg.stickerUrl && (
-                  <div
-                    className="mt-1.5 inline-flex p-1.5 rounded-xl border"
-                    style={{
-                      backgroundColor: 'var(--studio-sticker-bg)',
-                      borderColor: 'var(--studio-border)',
-                    }}
-                  >
-                    <img
-                      src={msg.stickerUrl}
-                      alt="Room chat cat sticker"
-                      referrerPolicy="no-referrer"
-                      className="w-16 h-16 object-contain"
-                    />
-                  </div>
+                  <img
+                    src={msg.stickerUrl}
+                    alt="Room chat cat sticker"
+                    referrerPolicy="no-referrer"
+                    className="mt-1 w-20 h-20 object-contain sticker-outline-safe block"
+                  />
                 )}
               </div>
             ))}

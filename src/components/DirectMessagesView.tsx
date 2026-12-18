@@ -7,10 +7,11 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type FormEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
+  type KeyboardEvent,
 } from 'react';
 import {
-  BarChart3,
+  Check,
+  CheckCheck,
   Gamepad2,
   ImagePlus,
   Loader2,
@@ -21,6 +22,7 @@ import {
   Search,
   Send,
   SmilePlus,
+  SquarePen,
   X,
 } from 'lucide-react';
 import {
@@ -40,9 +42,15 @@ import {
   type SpotifyNowPlayingTrack,
   type SteamNowPlayingResponse,
 } from '../services/progressApi';
+import {
+  formatClockTime,
+  formatInstagramLastActive,
+  getActiveMentionQuery,
+  normalizeRobloxPresence,
+} from '../utils/backendAdapter';
+import { playListenTogetherSound } from '../utils/soundEffects';
 import type {
   ChatGameData,
-  ChatPollData,
   ChatReplyRef,
   ChatSendPayload,
   ChatSongData,
@@ -55,18 +63,13 @@ import {
   ChatGameCard,
   ChatImageAttachment,
   ChatImageLightbox,
-  ChatLinkPreviewCard,
-  ChatPollCard,
-  ChatPollComposerPopover,
   ChatReplyComposerBar,
   ChatReplyQuote,
   ChatRichMessageText,
   ChatSongCard,
-  ChatTypingBar,
+  InstagramTypingBubble,
   MentionAutocompletePopover,
   SpotifySongSearchPopover,
-  extractActiveMentionQuery,
-  filterMentionCandidates,
   resizeChatImageToDataUrl,
 } from './ChatMessageMedia';
 import { MakerAvatar } from './MakerAvatar';
@@ -77,16 +80,16 @@ interface DirectMessagesViewProps {
   threads: DirectThread[];
   activeThreadId: string;
   currentUserId?: string;
+  currentUserHandle?: string;
   currentUserBackendId?: string;
   currentUserSpotifyConnected?: boolean;
   isLiveSession?: boolean;
   typingUsers?: string[];
   makersById: Record<string, MakerProfile>;
   onSelectThread: (threadId: string) => void;
-  onStartNewDm?: (makerId: string) => void;
+  onStartThreadWithMaker?: (makerId: string) => void;
   onSendMessage: (threadId: string, payload: ChatSendPayload) => void;
-  onVotePoll?: (messageId: string, optionIndex: number) => void;
-  onTyping?: (threadId: string) => void;
+  onTyping?: (threadId: string, isTyping?: boolean) => void;
   onOpenMaker: (makerId: string) => void;
   onToast?: (msg: string) => void;
 }
@@ -97,21 +100,22 @@ export function DirectMessagesView({
   threads,
   activeThreadId,
   currentUserId = 'me',
+  currentUserHandle,
   currentUserBackendId,
   currentUserSpotifyConnected = false,
   isLiveSession = false,
   typingUsers = [],
   makersById,
   onSelectThread,
-  onStartNewDm,
+  onStartThreadWithMaker,
   onSendMessage,
-  onVotePoll,
   onTyping,
   onOpenMaker,
   onToast,
 }: DirectMessagesViewProps) {
+  const [threadSearch, setThreadSearch] = useState('');
+  const [newChatOpen, setNewChatOpen] = useState(false);
   const [draft, setDraft] = useState('');
-  const [dmLookup, setDmLookup] = useState('');
   const [selectedSticker, setSelectedSticker] = useState<string | undefined>(undefined);
   const [stagedImageUrl, setStagedImageUrl] = useState<string | undefined>(undefined);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -121,13 +125,11 @@ export function DirectMessagesView({
   const [songSearchOpen, setSongSearchOpen] = useState(false);
   const [songInitialQuery, setSongInitialQuery] = useState('');
   const [gamePickerOpen, setGamePickerOpen] = useState(false);
-  const [pollOpen, setPollOpen] = useState(false);
   const [activeSoloGame, setActiveSoloGame] = useState<SoloGameId | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
-  const [mentionIdx, setMentionIdx] = useState(0);
-  const [mentionDismissed, setMentionDismissed] = useState(false);
+  const [mentionIndex, setMentionIndex] = useState(0);
 
   const [partnerTrack, setPartnerTrack] = useState<SpotifyNowPlayingTrack | null>(null);
   const [partnerSession, setPartnerSession] = useState<ListenSession | null>(null);
@@ -154,41 +156,61 @@ export function DirectMessagesView({
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? threads[0];
   const partner = activeThread ? makersById[activeThread.participantId] : undefined;
   const partnerHandle = partner?.handle || activeThread?.participantId || '';
+  const meDisplayHandle =
+    currentUserHandle || makersById[currentUserId]?.handle || 'you';
 
-  const allMakers = useMemo(() => Object.values(makersById), [makersById]);
-  const activeMention = useMemo(
-    () => (mentionDismissed ? null : extractActiveMentionQuery(draft)),
-    [draft, mentionDismissed]
-  );
-  const mentionCandidates = useMemo(
-    () =>
-      activeMention ? filterMentionCandidates(allMakers, activeMention.query, 6) : [],
-    [allMakers, activeMention]
-  );
-
-  const dmQuickMatches = useMemo(() => {
-    const clean = dmLookup.trim().replace(/^@/, '').toLowerCase();
-    if (!clean) return [];
-    return allMakers
+  const activeMention = useMemo(() => getActiveMentionQuery(draft), [draft]);
+  const mentionCandidates = useMemo(() => {
+    if (!activeMention) return [];
+    const q = activeMention.query.toLowerCase();
+    return Object.values(makersById)
       .filter(
         (m) =>
-          m.id !== currentUserId &&
-          (m.handle.toLowerCase().includes(clean) ||
-            m.name.toLowerCase().includes(clean))
+          m.handle.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)
       )
-      .slice(0, 5);
-  }, [allMakers, currentUserId, dmLookup]);
+      .slice(0, 6);
+  }, [activeMention, makersById]);
+
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [activeMention?.query]);
+
+  const filteredThreads = useMemo(() => {
+    const q = threadSearch.trim().toLowerCase();
+    if (!q) return threads;
+    return threads.filter((thread) => {
+      const person = makersById[thread.participantId];
+      if (!person) return false;
+      const lastMsg = thread.messages[thread.messages.length - 1];
+      return (
+        person.name.toLowerCase().includes(q) ||
+        person.handle.toLowerCase().includes(q) ||
+        (lastMsg?.text || '').toLowerCase().includes(q)
+      );
+    });
+  }, [threads, threadSearch, makersById]);
+
+  const otherMakersForNewChat = useMemo(() => {
+    return Object.values(makersById).filter(
+      (m) => m.id !== currentUserId && m.handle !== meDisplayHandle
+    );
+  }, [makersById, currentUserId, meDisplayHandle]);
 
   useEffect(() => {
     setReplyTo(null);
   }, [activeThread?.id]);
 
+  const lastScrolledThreadRef = useRef<string>('');
   useEffect(() => {
     const el = messageLogRef.current;
-    if (el) {
+    if (!el || !activeThread) return;
+    if (lastScrolledThreadRef.current !== activeThread.id) {
+      lastScrolledThreadRef.current = activeThread.id;
       el.scrollTop = el.scrollHeight;
+      return;
     }
-  }, [activeThread?.id, activeThread?.messages.length]);
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  }, [activeThread?.id, activeThread?.messages.length, typingUsers.length]);
 
   useEffect(() => {
     setPartnerTrack(null);
@@ -239,7 +261,11 @@ export function DirectMessagesView({
             fetchSteamNowPlaying(resolvedPeerId).catch(() => null),
           ]);
           if (cancelled) return;
-          const validRoblox = rb?.presence?.inGame ? rb : null;
+          const normRb = normalizeRobloxPresence(rb);
+          const validRoblox =
+            normRb && (normRb.state === 'in_game' || normRb.state === 'in_studio')
+              ? rb
+              : null;
           const validSteam = st?.playing?.gameName ? st : null;
           gameCacheRef.current[resolvedPeerId] = {
             roblox: validRoblox,
@@ -311,6 +337,7 @@ export function DirectMessagesView({
       const created = await createListenSession(currentUserBackendId);
       if (created) {
         setMyHostSession(created);
+        playListenTogetherSound();
         onToast?.('Listen Together session started!');
       } else {
         onToast?.('Play something on Spotify first to start a session.');
@@ -319,11 +346,75 @@ export function DirectMessagesView({
     setListenBusy(false);
   };
 
+  const handleListenWithPartner = async () => {
+    if (!currentUserBackendId || !currentUserSpotifyConnected) {
+      onToast?.('Connect Spotify in your profile to listen together.');
+      return;
+    }
+    setListenBusy(true);
+    try {
+      const sessions = await fetchListenSessions().catch(() => []);
+      const existing = sessions.find(
+        (s) => s.hostUsername.toLowerCase() === partnerHandle.toLowerCase()
+      );
+      if (existing) {
+        await joinListenSession(existing.id, currentUserBackendId);
+        const sync = await syncMeToListenSession(existing.id, currentUserBackendId);
+        playListenTogetherSound();
+        onToast?.(
+          sync.synced
+            ? `Synced with @${partnerHandle}!`
+            : sync.reason || "Couldn't sync Spotify playback."
+        );
+        const refreshed = await fetchListenSessions().catch(() => []);
+        setPartnerSession(refreshed.find((s) => s.id === existing.id) ?? existing);
+        return;
+      }
+
+      let peerId = partner?.backendId || '';
+      if (!peerId && partnerHandle) {
+        const lookedUp = await fetchUserByIdOrUsername(partnerHandle).catch(() => null);
+        peerId = lookedUp?.id || '';
+      }
+      if (!peerId) {
+        onToast?.(`Couldn't find @${partnerHandle}'s Spotify session right now.`);
+        return;
+      }
+
+      const created = await createListenSession(peerId);
+      if (!created) {
+        onToast?.(`Ask @${partnerHandle} to start Listen Together, or make sure they are actively playing on Spotify.`);
+        return;
+      }
+
+      const joined = await joinListenSession(created.id, currentUserBackendId);
+      const sync = await syncMeToListenSession(created.id, currentUserBackendId);
+      playListenTogetherSound();
+      const nextSession = joined
+        ? joined
+        : {
+            ...created,
+            participants: created.participants.some(
+              (p) => p.toLowerCase() === currentUserId.toLowerCase()
+            )
+              ? created.participants
+              : [...created.participants, currentUserId],
+          };
+      setPartnerSession(nextSession);
+      onToast?.(
+        sync.synced
+          ? `Listening together with @${partnerHandle}!`
+          : sync.reason || "Session joined — open Spotify on your device to sync."
+      );
+    } finally {
+      setListenBusy(false);
+    }
+  };
+
   const closeAllPopovers = () => {
     setPickerOpen(false);
     setSongSearchOpen(false);
     setGamePickerOpen(false);
-    setPollOpen(false);
   };
 
   const processImageFile = async (file: File) => {
@@ -376,48 +467,10 @@ export function DirectMessagesView({
     if (file) void processImageFile(file);
   };
 
-  const insertMentionHandle = (handle: string) => {
-    if (!activeMention) return;
-    const before = draft.slice(0, activeMention.start);
-    const nextDraft = `${before}@${handle} `;
-    setDraft(nextDraft);
-    setMentionIdx(0);
-    setMentionDismissed(true);
-    window.setTimeout(() => {
-      const el = textInputRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(nextDraft.length, nextDraft.length);
-      }
-    }, 0);
-  };
-
-  const handleDraftKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (mentionCandidates.length === 0) return;
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setMentionIdx((prev) => (prev + 1) % mentionCandidates.length);
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setMentionIdx(
-        (prev) => (prev - 1 + mentionCandidates.length) % mentionCandidates.length
-      );
-    } else if (e.key === 'Tab' || e.key === 'Enter') {
-      e.preventDefault();
-      const target = mentionCandidates[mentionIdx] ?? mentionCandidates[0];
-      if (target) insertMentionHandle(target.handle);
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      setMentionDismissed(true);
-    }
-  };
-
   const handleDraftChange = (val: string) => {
     setDraft(val);
-    setMentionDismissed(false);
-    setMentionIdx(0);
-    if (activeThread && val.trim().length > 0) {
-      onTyping?.(activeThread.id);
+    if (activeThread) {
+      onTyping?.(activeThread.id, val.trim().length > 0);
     }
 
     if (val.startsWith('/song ')) {
@@ -427,20 +480,38 @@ export function DirectMessagesView({
         setSongSearchOpen(true);
         setPickerOpen(false);
         setGamePickerOpen(false);
-        setPollOpen(false);
       }
     } else if (val === '/game') {
       setDraft('');
       setGamePickerOpen(true);
       setPickerOpen(false);
       setSongSearchOpen(false);
-      setPollOpen(false);
-    } else if (val === '/poll') {
-      setDraft('');
-      setPollOpen(true);
-      setPickerOpen(false);
-      setSongSearchOpen(false);
-      setGamePickerOpen(false);
+    }
+  };
+
+  const insertMention = (maker: MakerProfile) => {
+    if (!activeMention) return;
+    const before = draft.slice(0, activeMention.startIndex);
+    const after = draft.slice(activeMention.endIndex);
+    setDraft(`${before}@${maker.handle} ${after}`);
+    window.requestAnimationFrame(() => {
+      textInputRef.current?.focus();
+    });
+  };
+
+  const handleComposerKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (mentionCandidates.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setMentionIndex((i) => (i + 1) % mentionCandidates.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setMentionIndex((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+    } else if (e.key === 'Tab' || e.key === 'Enter') {
+      e.preventDefault();
+      insertMention(mentionCandidates[mentionIndex] ?? mentionCandidates[0]);
+    } else if (e.key === 'Escape') {
+      setMentionIndex(0);
     }
   };
 
@@ -455,6 +526,7 @@ export function DirectMessagesView({
       imageUrl: stagedImageUrl,
       replyTo,
     });
+    onTyping?.(activeThread.id, false);
     setDraft('');
     setSelectedSticker(undefined);
     setStagedImageUrl(undefined);
@@ -483,16 +555,6 @@ export function DirectMessagesView({
     setGamePickerOpen(false);
   };
 
-  const handleCreatePoll = (pollData: ChatPollData, closesAt: string | null) => {
-    if (!activeThread) return;
-    onSendMessage(activeThread.id, {
-      text: `📊 ${pollData.question}`,
-      pollData,
-      closesAt,
-    });
-    setPollOpen(false);
-  };
-
   const jumpToMessage = (messageId: string) => {
     const target = messageLogRef.current?.querySelector(
       `[data-msg-id="${CSS.escape(messageId)}"]`
@@ -505,147 +567,248 @@ export function DirectMessagesView({
     }, 1200);
   };
 
-  const showSpotifyBanner = Boolean(partnerSession || partnerTrack?.isPlaying);
-  const activeRobloxGame = robloxPresence?.presence?.inGame
-    ? robloxPresence.presence
-    : null;
+  const effectivePartnerTrack =
+    partnerTrack?.isPlaying && partnerTrack.trackName
+      ? partnerTrack
+      : partner?.listeningActivity?.isPlaying && partner.listeningActivity.trackName
+      ? {
+          isPlaying: true,
+          trackName: partner.listeningActivity.trackName,
+          artistNames: partner.listeningActivity.artistNames,
+          albumArt: partner.listeningActivity.albumArt,
+          trackUrl: partner.listeningActivity.trackUrl,
+        }
+      : partnerTrack;
+  const showSpotifyBanner = Boolean(partnerSession || effectivePartnerTrack?.isPlaying);
+  const normalizedPartnerRoblox = normalizeRobloxPresence(robloxPresence);
+  const activeRobloxGame =
+    normalizedPartnerRoblox &&
+    (normalizedPartnerRoblox.state === 'in_game' ||
+      normalizedPartnerRoblox.state === 'in_studio')
+      ? normalizedPartnerRoblox
+      : null;
   const activeSteamGame = steamNP?.playing?.gameName ? steamNP.playing : null;
+
+  const partnerActiveLabel = formatInstagramLastActive(partner);
+  const meLower = currentUserId.toLowerCase();
+  const meHandleLower = meDisplayHandle.toLowerCase();
+  const isOutgoingMsg = (senderId: string) => {
+    const s = senderId.toLowerCase();
+    return s === meLower || s === meHandleLower;
+  };
+  const threadMessages = activeThread?.messages ?? [];
+  let lastOutgoingIdx = -1;
+  let lastSeenOutgoingIdx = -1;
+  for (let i = 0; i < threadMessages.length; i++) {
+    if (isOutgoingMsg(threadMessages[i].senderId)) {
+      lastOutgoingIdx = i;
+      if (threadMessages[i].seenByPeer) {
+        lastSeenOutgoingIdx = i;
+      }
+    }
+  }
+  const latestMsgIsOutgoing =
+    threadMessages.length > 0 &&
+    isOutgoingMsg(threadMessages[threadMessages.length - 1].senderId);
 
   return (
     <div
-      className="rounded-2xl border overflow-hidden grid grid-cols-1 md:grid-cols-12 md:grid-rows-[minmax(0,1fr)] min-h-[560px] md:h-[calc(100vh-7rem)]"
+      className="rounded-2xl border overflow-hidden grid grid-cols-1 md:grid-cols-12 md:grid-rows-[minmax(0,1fr)] min-h-[580px] md:h-[calc(100vh-7rem)]"
       style={{
         backgroundColor: 'var(--studio-surface)',
         borderColor: 'var(--studio-border)',
       }}
     >
-      {/* Left Conversation List */}
+      {/* Left Instagram Direct Inbox */}
       <aside
-        className="md:col-span-4 border-b md:border-b-0 md:border-r p-3 space-y-1.5 min-w-0 min-h-0 max-h-56 md:max-h-none overflow-y-auto studio-scrollbar"
+        className="md:col-span-4 border-b md:border-b-0 md:border-r flex flex-col min-w-0 min-h-0 max-h-64 md:max-h-none"
         style={{
           borderColor: 'var(--studio-border)',
-          backgroundColor: 'var(--studio-surface-muted)',
+          backgroundColor: 'var(--studio-surface)',
         }}
       >
-        <div
-          className="px-2.5 py-1.5 text-xs font-semibold uppercase tracking-wider"
-          style={{ color: 'var(--studio-ink-muted)' }}
-        >
-          Direct Messages
-        </div>
-        {onStartNewDm && (
-          <div className="relative mb-1">
+        {/* IG Inbox Top Bar */}
+        <div className="px-4 pt-4 pb-2.5 space-y-3 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="font-display text-base font-bold truncate">
+                @{meDisplayHandle}
+              </div>
+              <div
+                className="text-[11px] font-medium"
+                style={{ color: 'var(--studio-ink-muted)' }}
+              >
+                Messages
+              </div>
+            </div>
+
+            {onStartThreadWithMaker && (
+              <button
+                type="button"
+                onClick={() => setNewChatOpen((o) => !o)}
+                aria-label="New direct message"
+                title="New message"
+                className="p-2 rounded-full border studio-smooth cursor-pointer hover:opacity-80"
+                style={{
+                  borderColor: 'var(--studio-border)',
+                  backgroundColor: newChatOpen
+                    ? 'var(--studio-surface-muted)'
+                    : 'transparent',
+                }}
+              >
+                <SquarePen size={15} />
+              </button>
+            )}
+          </div>
+
+          {newChatOpen && onStartThreadWithMaker && (
             <div
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border"
+              className="rounded-xl border p-2 space-y-1 max-h-44 overflow-y-auto studio-scrollbar"
               style={{
-                backgroundColor: 'var(--studio-surface)',
+                backgroundColor: 'var(--studio-surface-muted)',
                 borderColor: 'var(--studio-border)',
               }}
             >
-              <Search size={13} className="shrink-0" style={{ color: 'var(--studio-ink-muted)' }} />
-              <input
-                type="search"
-                value={dmLookup}
-                onChange={(e) => setDmLookup(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && dmQuickMatches.length > 0) {
-                    e.preventDefault();
-                    onStartNewDm(dmQuickMatches[0].id);
-                    setDmLookup('');
-                  }
-                }}
-                placeholder="Message @username…"
-                aria-label="Start new direct message"
-                className="w-full min-w-0 bg-transparent text-xs focus:outline-none"
-              />
-            </div>
-
-            {dmQuickMatches.length > 0 && (
               <div
-                className="mt-1 rounded-xl border overflow-hidden shadow-md"
-                style={{
-                  backgroundColor: 'var(--studio-surface)',
-                  borderColor: 'var(--studio-border)',
-                }}
+                className="px-2 py-0.5 text-[10px] font-mono-tabular uppercase tracking-wider"
+                style={{ color: 'var(--studio-ink-muted)' }}
               >
-                {dmQuickMatches.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => {
-                      onStartNewDm(m.id);
-                      setDmLookup('');
-                    }}
-                    className="w-full px-2.5 py-1.5 flex items-center gap-2 text-left text-xs hover:opacity-85 cursor-pointer"
-                  >
-                    <MakerAvatar maker={m} size="sm" />
-                    <span className="font-semibold truncate flex-1">{m.name}</span>
-                    <span
-                      className="font-mono-tabular font-bold underline"
-                      style={{ color: 'var(--studio-ink)' }}
-                    >
-                      @{m.handle}
-                    </span>
-                  </button>
-                ))}
+                Message someone
               </div>
-            )}
-          </div>
-        )}
-        {threads.map((thread) => {
-          const person = makersById[thread.participantId];
-          if (!person) return null;
-          const isActive = thread.id === activeThread?.id;
-          const lastMsg = thread.messages[thread.messages.length - 1];
-
-          return (
-            <button
-              key={thread.id}
-              type="button"
-              onClick={() => onSelectThread(thread.id)}
-              className="w-full p-2.5 rounded-xl text-left flex items-center gap-3 studio-smooth cursor-pointer"
-              style={{
-                backgroundColor: isActive ? 'var(--studio-surface)' : 'transparent',
-              }}
-            >
-              <MakerAvatar
-                maker={person}
-                size="lg"
-                showOnlineDot
-                dotBorderColor={
-                  isActive ? 'var(--studio-surface)' : 'var(--studio-surface-muted)'
-                }
-              />
-
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold truncate">{person.name}</span>
-                  {thread.unreadCount > 0 && (
-                    <span
-                      className="font-mono-tabular text-[11px] font-semibold px-1.5 py-0.5 rounded-md shrink-0"
-                      style={{
-                        backgroundColor: 'var(--studio-accent)',
-                        color: 'var(--studio-accent-ink)',
-                      }}
-                    >
-                      {thread.unreadCount}
-                    </span>
-                  )}
-                </div>
-                <p
-                  className="text-xs truncate mt-0.5"
-                  style={{ color: 'var(--studio-ink-muted)' }}
+              {otherMakersForNewChat.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    onStartThreadWithMaker(m.id);
+                    setNewChatOpen(false);
+                  }}
+                  className="w-full px-2 py-1.5 rounded-lg flex items-center gap-2 text-left text-xs hover:opacity-85 cursor-pointer"
+                  style={{ backgroundColor: 'var(--studio-surface)' }}
                 >
-                  {lastMsg?.text ||
-                    (lastMsg?.imageUrl ? 'Sent an image' : 'Start a conversation')}
-                </p>
-              </div>
-            </button>
-          );
-        })}
+                  <MakerAvatar maker={m} size="xs" showOnlineDot />
+                  <span className="font-medium truncate flex-1">{m.name}</span>
+                  <span
+                    className="text-[11px] font-mono-tabular shrink-0"
+                    style={{ color: 'var(--studio-ink-muted)' }}
+                  >
+                    @{m.handle}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* IG Search Input */}
+          <div
+            className="flex items-center gap-2 px-3 py-1.5 rounded-full border"
+            style={{
+              backgroundColor: 'var(--studio-surface-muted)',
+              borderColor: 'var(--studio-border)',
+            }}
+          >
+            <Search size={13} style={{ color: 'var(--studio-ink-muted)' }} />
+            <input
+              type="search"
+              value={threadSearch}
+              onChange={(e) => setThreadSearch(e.target.value)}
+              placeholder="Search messages"
+              aria-label="Search direct messages"
+              className="w-full bg-transparent text-xs focus:outline-none"
+            />
+          </div>
+        </div>
+
+        {/* Thread List */}
+        <div className="flex-1 overflow-y-auto studio-scrollbar px-2 pb-3 space-y-0.5">
+          {filteredThreads.length === 0 ? (
+            <p
+              className="px-3 py-6 text-xs text-center"
+              style={{ color: 'var(--studio-ink-muted)' }}
+            >
+              No matching conversations.
+            </p>
+          ) : (
+            filteredThreads.map((thread) => {
+              const person = makersById[thread.participantId];
+              if (!person) return null;
+              const isActive = thread.id === activeThread?.id;
+              const lastMsg = thread.messages[thread.messages.length - 1];
+              const isUnread = thread.unreadCount > 0;
+              const previewText = lastMsg
+                ? `${lastMsg.senderId === currentUserId ? 'You: ' : ''}${
+                    lastMsg.text ||
+                    (lastMsg.songData
+                      ? `Shared ${lastMsg.songData.name}`
+                      : lastMsg.imageUrl
+                      ? 'Sent a photo'
+                      : lastMsg.stickerUrl
+                      ? 'Sent a sticker'
+                      : 'Message')
+                  }`
+                : 'Start a conversation';
+
+              return (
+                <button
+                  key={thread.id}
+                  type="button"
+                  onClick={() => onSelectThread(thread.id)}
+                  className="w-full px-3 py-2.5 rounded-2xl text-left flex items-center gap-3 studio-smooth cursor-pointer"
+                  style={{
+                    backgroundColor: isActive
+                      ? 'var(--studio-surface-muted)'
+                      : 'transparent',
+                  }}
+                >
+                  <MakerAvatar
+                    maker={person}
+                    size="lg"
+                    showOnlineDot
+                    dotBorderColor={
+                      isActive ? 'var(--studio-surface-muted)' : 'var(--studio-surface)'
+                    }
+                  />
+
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`text-sm truncate ${
+                          isUnread ? 'font-bold' : 'font-semibold'
+                        }`}
+                      >
+                        {person.name}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 mt-0.5">
+                      <p
+                        className={`text-xs truncate ${isUnread ? 'font-semibold' : ''}`}
+                        style={{
+                          color: isUnread
+                            ? 'var(--studio-ink)'
+                            : 'var(--studio-ink-muted)',
+                        }}
+                      >
+                        {previewText}
+                      </p>
+
+                      {isUnread && (
+                        <span
+                          aria-label={`${thread.unreadCount} unread messages`}
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: 'var(--studio-accent)' }}
+                        />
+                      )}
+                    </div>
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
       </aside>
 
-      {/* Right Active Thread */}
+      {/* Right Active Instagram Direct Thread */}
       {activeThread && partner ? (
         <div
           className="md:col-span-8 flex flex-col min-w-0 min-h-0 h-full relative"
@@ -670,6 +833,7 @@ export function DirectMessagesView({
             </div>
           )}
 
+          {/* IG Chat Header */}
           <header
             className="px-4 sm:px-5 py-3 border-b flex items-center justify-between gap-2 shrink-0"
             style={{ borderColor: 'var(--studio-border)' }}
@@ -679,25 +843,72 @@ export function DirectMessagesView({
               onClick={() => onOpenMaker(partner.id)}
               className="flex items-center gap-3 text-left cursor-pointer hover:opacity-80 studio-smooth min-w-0"
             >
-              <MakerAvatar maker={partner} size="md" showOnlineDot />
+              <MakerAvatar
+                maker={
+                  partnerTrack?.isPlaying && partnerTrack.trackName
+                    ? {
+                        ...partner,
+                        listeningActivity: {
+                          trackName: partnerTrack.trackName,
+                          artistNames: partnerTrack.artistNames || partnerTrack.artistName,
+                          albumArt: partnerTrack.albumArt,
+                          trackUrl: partnerTrack.trackUrl,
+                          isPlaying: true,
+                        },
+                      }
+                    : partner
+                }
+                size="md"
+                showOnlineDot
+              />
               <div className="min-w-0">
-                <div className="font-display text-sm font-bold truncate">{partner.name}</div>
-                <div
-                  className="text-xs font-mono-tabular truncate"
-                  style={{ color: 'var(--studio-ink-muted)' }}
-                >
-                  @{partner.handle} · {partner.online ? partner.statusText : 'Offline'}
+                <div className="font-display text-sm font-bold truncate flex items-center gap-1.5">
+                  <span className="truncate">{partner.name}</span>
+                  <span
+                    className="text-xs font-mono-tabular font-normal shrink-0"
+                    style={{ color: 'var(--studio-ink-muted)' }}
+                  >
+                    @{partner.handle}
+                  </span>
                 </div>
+                {partnerTrack?.isPlaying && partnerTrack.trackName ? (
+                  <div className="text-xs truncate flex items-center gap-1 text-[#1DB954] font-medium">
+                    <Music size={11} className="shrink-0" />
+                    <span className="truncate">
+                      Listening to <strong className="font-semibold">{partnerTrack.trackName}</strong>
+                    </span>
+                  </div>
+                ) : partner.listeningActivity?.isPlaying ? (
+                  <div className="text-xs truncate flex items-center gap-1 text-[#1DB954] font-medium">
+                    <Music size={11} className="shrink-0" />
+                    <span className="truncate">
+                      Listening to <strong className="font-semibold">{partner.listeningActivity.trackName}</strong>
+                    </span>
+                  </div>
+                ) : (
+                  <div
+                    className="text-xs truncate flex items-center gap-1.5"
+                    style={{
+                      color: partner.online
+                        ? 'var(--studio-online)'
+                        : 'var(--studio-ink-muted)',
+                    }}
+                  >
+                    <span>{partnerActiveLabel}</span>
+                  </div>
+                )}
               </div>
             </button>
 
-            <div className="flex items-center gap-2 shrink-0">
-              {isLiveSession && currentUserSpotifyConnected && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isLiveSession &&
+                currentUserSpotifyConnected &&
+                (!showSpotifyBanner || myHostSession) && (
                 <button
                   type="button"
                   disabled={listenBusy}
                   onClick={handleToggleMySession}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold studio-smooth cursor-pointer shrink-0 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold studio-smooth cursor-pointer shrink-0 disabled:opacity-50"
                   style={{
                     borderColor: 'var(--studio-border)',
                     backgroundColor: myHostSession
@@ -716,23 +927,38 @@ export function DirectMessagesView({
                 onClick={() => onToast?.('Voice & video calling coming soon!')}
                 aria-label="Voice call (coming soon)"
                 title="Voice & video calling coming soon"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium cursor-pointer studio-smooth opacity-80 hover:opacity-100"
+                className="p-2 rounded-full border cursor-pointer studio-smooth hover:opacity-80"
                 style={{
                   borderColor: 'var(--studio-border)',
                   backgroundColor: 'var(--studio-surface-muted)',
-                  color: 'var(--studio-ink-muted)',
+                  color: 'var(--studio-ink)',
                 }}
               >
-                <Phone size={13} />
-                <span className="font-mono-tabular text-[11px]">Call · Soon</span>
+                <Phone size={15} />
               </button>
             </div>
           </header>
 
+          {/* Partner Spotify Now Playing / Listen Together Green Gradient Banner */}
+          {showSpotifyBanner && (
+            <DmListenBanner
+              partnerHandle={partner.handle}
+              track={effectivePartnerTrack}
+              session={partnerSession}
+              currentUsername={currentUserId}
+              busy={listenBusy}
+              onJoinAndSync={handleJoinAndSync}
+              onSync={handleSync}
+              onLeave={handleLeave}
+              onEndSession={handleEndSession}
+              onStartWithPartner={handleListenWithPartner}
+            />
+          )}
+
           {/* Partner Game Presence Banner (Roblox / Steam) */}
           {(activeRobloxGame || activeSteamGame) && (
             <div
-              className="px-4 py-2 border-b flex items-center gap-2.5 text-xs"
+              className="px-4 py-2 border-b flex items-center gap-2.5 text-xs shrink-0"
               style={{
                 backgroundColor: 'var(--studio-surface-muted)',
                 borderColor: 'var(--studio-border)',
@@ -752,120 +978,159 @@ export function DirectMessagesView({
               )}
               <div className="min-w-0 flex-1">
                 <span className="font-mono-tabular text-[10px] uppercase tracking-wider text-rose-500 font-semibold mr-2">
-                  {activeRobloxGame ? 'Playing on Roblox' : 'Playing on Steam'}
+                  {activeRobloxGame
+                    ? activeRobloxGame.state === 'in_studio'
+                      ? 'In Roblox Studio'
+                      : 'Playing on Roblox'
+                    : 'Playing on Steam'}
                 </span>
                 <span className="font-semibold truncate">
-                  {activeRobloxGame?.gameName || activeSteamGame?.gameName}
+                  {activeRobloxGame
+                    ? activeRobloxGame.gameName || 'Roblox'
+                    : activeSteamGame?.gameName}
                 </span>
               </div>
             </div>
           )}
 
-          {/* Partner Spotify Now Playing / Listen Together Banner */}
-          {showSpotifyBanner && (
-            <DmListenBanner
-              partnerHandle={partner.handle}
-              track={partnerTrack}
-              session={partnerSession}
-              currentUsername={currentUserId}
-              busy={listenBusy}
-              onJoinAndSync={handleJoinAndSync}
-              onSync={handleSync}
-              onLeave={handleLeave}
-              onEndSession={handleEndSession}
-            />
-          )}
-
+          {/* IG Direct Message Stream */}
           <div
             ref={messageLogRef}
-            className="flex-1 min-h-[260px] md:min-h-0 overflow-y-auto studio-scrollbar p-4 sm:p-5 space-y-3.5"
+            className="flex-1 min-h-[260px] md:min-h-0 overflow-y-auto studio-scrollbar p-4 sm:p-5 flex flex-col"
           >
-            {activeThread.messages.length === 0 ? (
-              <p
-                className="text-sm text-center py-12"
+            {/* IG Mini Profile Intro at top of DM */}
+            <div className="flex flex-col items-center text-center py-4 mb-4">
+              <MakerAvatar maker={partner} size="lg" />
+              <div className="font-display text-sm font-bold mt-2">{partner.name}</div>
+              <div
+                className="text-xs font-mono-tabular"
                 style={{ color: 'var(--studio-ink-muted)' }}
               >
-                Say hello to {partner.name} to start a direct thread.
+                @{partner.handle}
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenMaker(partner.id)}
+                className="mt-2 px-3 py-1 rounded-full border text-xs font-semibold cursor-pointer studio-smooth hover:opacity-85"
+                style={{
+                  borderColor: 'var(--studio-border)',
+                  backgroundColor: 'var(--studio-surface-muted)',
+                }}
+              >
+                View profile
+              </button>
+            </div>
+
+            {threadMessages.length === 0 ? (
+              <p
+                className="text-sm text-center py-6"
+                style={{ color: 'var(--studio-ink-muted)' }}
+              >
+                Say hello to {partner.name} to start your direct thread.
               </p>
             ) : (
-              activeThread.messages.map((msg) => {
-                const isMe = msg.senderId === currentUserId;
-                const senderHandle =
-                  makersById[msg.senderId]?.handle || msg.senderId;
-                const isHighlighted = highlightedMsgId === msg.id;
+              <div className="flex flex-col">
+                {threadMessages.map((msg, idx) => {
+                  const isMe = isOutgoingMsg(msg.senderId);
+                  const prevMsg = threadMessages[idx - 1];
+                  const nextMsg = threadMessages[idx + 1];
+                  const prevSameSender = prevMsg?.senderId === msg.senderId;
+                  const nextSameSender = nextMsg?.senderId === msg.senderId;
+                  const senderHandle =
+                    makersById[msg.senderId]?.handle || msg.senderId;
+                  const isHighlighted = highlightedMsgId === msg.id;
+                  const displayTime = formatClockTime(msg.createdAt);
+                  const displaySeenAt = msg.seenAt ? formatClockTime(msg.seenAt) : '';
 
-                return (
-                  <div
-                    key={msg.id}
-                    data-msg-id={msg.id}
-                    className={`group flex flex-col rounded-xl p-1 -m-1 transition-colors ${
-                      isMe ? 'items-end' : 'items-start'
-                    }`}
-                    style={{
-                      backgroundColor: isHighlighted
-                        ? 'var(--studio-surface-muted)'
-                        : 'transparent',
-                    }}
-                  >
+                  const showSeenBelow =
+                    isMe &&
+                    ((idx === lastSeenOutgoingIdx && msg.seenByPeer) ||
+                      (idx === lastOutgoingIdx && latestMsgIsOutgoing && !msg.seenByPeer));
+
+                  const bubbleRoundClass = isMe
+                    ? `rounded-[20px] ${
+                        prevSameSender ? 'rounded-tr-[6px]' : ''
+                      } ${nextSameSender || msg.imageUrl || msg.stickerUrl ? 'rounded-br-[6px]' : ''}`
+                    : `rounded-[20px] ${
+                        prevSameSender ? 'rounded-tl-[6px]' : ''
+                      } ${nextSameSender || msg.imageUrl || msg.stickerUrl ? 'rounded-bl-[6px]' : ''}`;
+
+                  return (
                     <div
-                      className={`flex items-end gap-1.5 max-w-[85%] ${
-                        isMe ? 'flex-row-reverse' : 'flex-row'
-                      }`}
+                      key={msg.id}
+                      data-msg-id={msg.id}
+                      className={`group flex flex-col rounded-xl transition-colors ${
+                        prevSameSender ? 'mt-[3px]' : idx === 0 ? 'mt-0' : 'mt-3.5'
+                      } ${isMe ? 'items-end' : 'items-start'}`}
+                      style={{
+                        backgroundColor: isHighlighted
+                          ? 'var(--studio-surface-muted)'
+                          : 'transparent',
+                      }}
                     >
-                      <div className="min-w-0">
-                        {msg.songData ? (
-                          <div>
-                            {msg.replyTo && (
-                              <ChatReplyQuote
-                                replyTo={msg.replyTo}
-                                onJump={jumpToMessage}
-                              />
-                            )}
-                            <ChatSongCard song={msg.songData} />
+                      <div
+                        className={`flex items-end gap-2 max-w-[85%] ${
+                          isMe ? 'flex-row-reverse' : 'flex-row'
+                        }`}
+                      >
+                        {!isMe && (
+                          <div className="w-6 shrink-0 flex items-end">
+                            {!nextSameSender ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenMaker(partner.id)}
+                                aria-label={`View @${partner.handle} profile`}
+                                className="cursor-pointer hover:opacity-85"
+                              >
+                                <MakerAvatar maker={partner} size="xs" />
+                              </button>
+                            ) : null}
                           </div>
-                        ) : msg.pollData ? (
-                          <div>
-                            {msg.replyTo && (
-                              <ChatReplyQuote
-                                replyTo={msg.replyTo}
-                                onJump={jumpToMessage}
+                        )}
+
+                        <div
+                          className={`min-w-0 flex flex-col gap-1 ${
+                            isMe ? 'items-end' : 'items-start'
+                          }`}
+                        >
+                          {msg.songData ? (
+                            <div>
+                              {msg.replyTo && (
+                                <ChatReplyQuote
+                                  replyTo={msg.replyTo}
+                                  onJump={jumpToMessage}
+                                  onOpenAuthor={onOpenMaker}
+                                />
+                              )}
+                              <ChatSongCard song={msg.songData} />
+                            </div>
+                          ) : msg.gameData ? (
+                            <div>
+                              {msg.replyTo && (
+                                <ChatReplyQuote
+                                  replyTo={msg.replyTo}
+                                  onJump={jumpToMessage}
+                                  onOpenAuthor={onOpenMaker}
+                                />
+                              )}
+                              <ChatGameCard
+                                messageId={msg.id}
+                                game={msg.gameData}
+                                onPromptReply={() => {
+                                  setReplyTo({
+                                    id: msg.id,
+                                    author: senderHandle,
+                                    body: msg.gameData?.prompt || msg.text,
+                                  });
+                                  textInputRef.current?.focus();
+                                }}
                               />
-                            )}
-                            <ChatPollCard
-                              messageId={msg.id}
-                              poll={msg.pollData}
-                              votes={msg.votes}
-                              closesAt={msg.closesAt}
-                              currentUsername={currentUserId}
-                              onVote={(id, idx) => onVotePoll?.(id, idx)}
-                            />
-                          </div>
-                        ) : msg.gameData ? (
-                          <div>
-                            {msg.replyTo && (
-                              <ChatReplyQuote
-                                replyTo={msg.replyTo}
-                                onJump={jumpToMessage}
-                              />
-                            )}
-                            <ChatGameCard
-                              messageId={msg.id}
-                              game={msg.gameData}
-                              onPromptReply={() => {
-                                setReplyTo({
-                                  id: msg.id,
-                                  author: senderHandle,
-                                  body: msg.gameData?.prompt || msg.text,
-                                });
-                                textInputRef.current?.focus();
-                              }}
-                            />
-                          </div>
-                        ) : (
-                          (msg.text || msg.replyTo) && (
-                            <div className="space-y-1">
+                            </div>
+                          ) : (
+                            (msg.text || msg.replyTo) && (
                               <div
-                                className="px-4 py-2.5 rounded-2xl text-sm leading-relaxed"
+                                title={displayTime}
+                                className={`px-3.5 py-2 text-sm leading-relaxed ${bubbleRoundClass}`}
                                 style={{
                                   backgroundColor: isMe
                                     ? 'var(--studio-accent)'
@@ -880,94 +1145,104 @@ export function DirectMessagesView({
                                     replyTo={msg.replyTo}
                                     inverted={isMe}
                                     onJump={jumpToMessage}
+                                    onOpenAuthor={onOpenMaker}
                                   />
                                 )}
                                 {msg.text && (
                                   <ChatRichMessageText
                                     text={msg.text}
                                     inverted={isMe}
+                                    makersById={makersById}
                                     onOpenMaker={onOpenMaker}
                                   />
                                 )}
                               </div>
-                              {msg.text && (
-                                <ChatLinkPreviewCard
-                                  text={msg.text}
-                                  isLiveSession={isLiveSession}
-                                />
-                              )}
-                            </div>
-                          )
-                        )}
+                            )
+                          )}
+
+                          {msg.imageUrl && (
+                            <ChatImageAttachment
+                              imageUrl={msg.imageUrl}
+                              onOpen={(url) => setLightboxUrl(url)}
+                            />
+                          )}
+
+                          {msg.stickerUrl && (
+                            <img
+                              src={msg.stickerUrl}
+                              alt="Direct message cat sticker"
+                              referrerPolicy="no-referrer"
+                              className="w-28 h-28 object-contain sticker-outline-safe block"
+                            />
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1 self-center shrink-0">
+                          <span
+                            className="text-[10px] font-mono-tabular whitespace-nowrap opacity-0 group-hover:opacity-75 transition-opacity hidden sm:inline"
+                            style={{ color: 'var(--studio-ink-muted)' }}
+                          >
+                            {displayTime}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReplyTo({
+                                id: msg.id,
+                                author: senderHandle,
+                                body:
+                                  msg.text ||
+                                  msg.songData?.name ||
+                                  (msg.imageUrl ? 'Image attachment' : ''),
+                              });
+                              textInputRef.current?.focus();
+                            }}
+                            aria-label={`Reply to message from ${senderHandle}`}
+                            className="opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 p-1.5 rounded-full cursor-pointer studio-smooth shrink-0"
+                            style={{
+                              color: 'var(--studio-ink-muted)',
+                              backgroundColor: 'var(--studio-surface-muted)',
+                            }}
+                          >
+                            <Reply size={12} />
+                          </button>
+                        </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReplyTo({
-                            id: msg.id,
-                            author: senderHandle,
-                            body:
-                              msg.text ||
-                              msg.songData?.name ||
-                              (msg.imageUrl ? 'Image attachment' : ''),
-                          });
-                          textInputRef.current?.focus();
-                        }}
-                        aria-label={`Reply to message from ${senderHandle}`}
-                        className="opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 p-1.5 rounded-lg cursor-pointer studio-smooth shrink-0"
-                        style={{
-                          color: 'var(--studio-ink-muted)',
-                          backgroundColor: 'var(--studio-surface-muted)',
-                        }}
-                      >
-                        <Reply size={12} />
-                      </button>
+                      {showSeenBelow && (
+                        <div
+                          className="mt-1 px-1 flex items-center gap-1 text-[11px] font-medium animate-receipt-enter"
+                          style={{ color: 'var(--studio-ink-muted)' }}
+                          aria-live="polite"
+                        >
+                          {msg.seenByPeer ? (
+                            <>
+                              <CheckCheck size={12} style={{ color: 'var(--studio-accent)' }} />
+                              <span>
+                                {displaySeenAt ? `Seen · ${displaySeenAt}` : 'Seen'}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <Check size={12} />
+                              <span>Sent</span>
+                            </>
+                          )}
+                        </div>
+                      )}
                     </div>
-
-                    {msg.imageUrl && (
-                      <ChatImageAttachment
-                        imageUrl={msg.imageUrl}
-                        onOpen={(url) => setLightboxUrl(url)}
-                      />
-                    )}
-
-                    {msg.stickerUrl && (
-                      <div
-                        className="mt-1.5 inline-flex p-2 rounded-2xl border"
-                        style={{
-                          backgroundColor: 'var(--studio-sticker-bg)',
-                          borderColor: 'var(--studio-border)',
-                        }}
-                      >
-                        <img
-                          src={msg.stickerUrl}
-                          alt="Direct message cat sticker"
-                          referrerPolicy="no-referrer"
-                          className="w-24 h-24 object-contain"
-                        />
-                      </div>
-                    )}
-
-                    <span
-                      className="mt-1 text-[11px] font-mono-tabular px-1"
-                      style={{ color: 'var(--studio-ink-muted)' }}
-                    >
-                      {msg.createdAt}
-                    </span>
-                  </div>
-                );
-              })
+                  );
+                })}
+              </div>
             )}
+
+            <InstagramTypingBubble partner={partner} typingUsers={typingUsers} />
           </div>
 
-          <div className="shrink-0">
-            <ChatTypingBar typingUsers={typingUsers} />
-          </div>
-
+          {/* IG-style Pill Composer */}
           <form
             onSubmit={handleSubmit}
-            className="relative p-3 sm:p-4 border-t space-y-2 shrink-0"
+            className="relative px-3 sm:px-4 py-3 border-t space-y-2 shrink-0"
             style={{ borderColor: 'var(--studio-border)' }}
           >
             <input
@@ -977,16 +1252,6 @@ export function DirectMessagesView({
               onChange={handleFileChange}
               className="hidden"
             />
-
-            {mentionCandidates.length > 0 && (
-              <div className="absolute bottom-full left-4 right-4 sm:right-auto mb-2 z-30">
-                <MentionAutocompletePopover
-                  candidates={mentionCandidates}
-                  activeIndex={mentionIdx}
-                  onSelect={insertMentionHandle}
-                />
-              </div>
-            )}
 
             {pickerOpen && (
               <div className="absolute bottom-full left-4 right-4 sm:right-auto sm:w-[348px] mb-2 z-20">
@@ -1025,15 +1290,18 @@ export function DirectMessagesView({
               </div>
             )}
 
-            {pollOpen && (
-              <div className="absolute bottom-full left-4 right-4 sm:right-auto mb-2 z-20">
-                <ChatPollComposerPopover
-                  open={pollOpen}
-                  onClose={() => setPollOpen(false)}
-                  onCreatePoll={handleCreatePoll}
-                />
-              </div>
-            )}
+            {mentionCandidates.length > 0 &&
+              !pickerOpen &&
+              !songSearchOpen &&
+              !gamePickerOpen && (
+                <div className="absolute bottom-full left-4 right-4 sm:right-auto mb-2 z-20">
+                  <MentionAutocompletePopover
+                    candidates={mentionCandidates}
+                    selectedIndex={mentionIndex}
+                    onSelect={insertMention}
+                  />
+                </div>
+              )}
 
             {replyTo && (
               <ChatReplyComposerBar
@@ -1105,20 +1373,77 @@ export function DirectMessagesView({
               </div>
             )}
 
-            <div className="space-y-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <input
-                  ref={textInputRef}
-                  type="text"
-                  value={draft}
-                  onChange={(e) => handleDraftChange(e.target.value)}
-                  onKeyDown={handleDraftKeyDown}
-                  onPaste={handlePaste}
-                  placeholder={`Message @${partner.handle} (@mention, /poll, /song, /game)...`}
-                  aria-label={`Message ${partner.name}`}
-                  className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border text-sm bg-transparent focus:outline-none"
-                  style={{ borderColor: 'var(--studio-border)' }}
-                />
+            <div
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border"
+              style={{
+                backgroundColor: 'var(--studio-surface-muted)',
+                borderColor: 'var(--studio-border)',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setPickerOpen((o) => !o);
+                  setSongSearchOpen(false);
+                  setGamePickerOpen(false);
+                }}
+                aria-label="Open direct message sticker picker"
+                title="Cat stickers"
+                className="p-1.5 rounded-full hover:opacity-75 cursor-pointer shrink-0"
+              >
+                <SmilePlus size={17} />
+              </button>
+
+              <input
+                ref={textInputRef}
+                type="text"
+                value={draft}
+                onChange={(e) => handleDraftChange(e.target.value)}
+                onKeyDown={handleComposerKeyDown}
+                onPaste={handlePaste}
+                placeholder={`Message @${partner.handle}...`}
+                aria-label={`Message ${partner.name}`}
+                className="flex-1 min-w-0 px-2 py-1 text-sm bg-transparent focus:outline-none"
+              />
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  aria-label="Attach image"
+                  title="Attach image"
+                  className="p-1.5 rounded-full hover:opacity-75 cursor-pointer shrink-0"
+                >
+                  <ImagePlus size={16} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSongInitialQuery('');
+                    setSongSearchOpen((v) => !v);
+                    setPickerOpen(false);
+                    setGamePickerOpen(false);
+                  }}
+                  aria-label="Search Spotify song"
+                  title="Share Spotify song (/song)"
+                  className="p-1.5 rounded-full hover:opacity-75 cursor-pointer shrink-0"
+                >
+                  <Music size={16} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGamePickerOpen((v) => !v);
+                    setPickerOpen(false);
+                    setSongSearchOpen(false);
+                  }}
+                  aria-label="Open chat mini-games"
+                  title="Mini-games (/game)"
+                  className="p-1.5 rounded-full hover:opacity-75 cursor-pointer shrink-0"
+                >
+                  <Gamepad2 size={16} />
+                </button>
+
                 <button
                   type="submit"
                   disabled={
@@ -1126,123 +1451,15 @@ export function DirectMessagesView({
                     (!draft.trim() && !selectedSticker && !stagedImageUrl)
                   }
                   aria-label="Send direct message"
-                  className="px-3.5 sm:px-4 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 studio-smooth cursor-pointer disabled:opacity-40 shrink-0"
+                  className="ml-1 px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 studio-smooth cursor-pointer disabled:opacity-40 shrink-0"
                   style={{
                     backgroundColor: 'var(--studio-accent)',
                     color: 'var(--studio-accent-ink)',
                   }}
                 >
-                  <Send size={14} />
+                  <Send size={13} />
                   <span>Send</span>
                 </button>
-              </div>
-
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    aria-label="Attach image"
-                    title="Attach image"
-                    className="p-2 rounded-xl border studio-smooth cursor-pointer shrink-0"
-                    style={{
-                      borderColor: 'var(--studio-border)',
-                      backgroundColor: stagedImageUrl
-                        ? 'var(--studio-surface-muted)'
-                        : 'transparent',
-                    }}
-                  >
-                    <ImagePlus size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPollOpen((v) => !v);
-                      setPickerOpen(false);
-                      setSongSearchOpen(false);
-                      setGamePickerOpen(false);
-                    }}
-                    aria-label="Create poll"
-                    title="Create poll (/poll)"
-                    className="p-2 rounded-xl border studio-smooth cursor-pointer shrink-0"
-                    style={{
-                      borderColor: 'var(--studio-border)',
-                      backgroundColor: pollOpen
-                        ? 'var(--studio-surface-muted)'
-                        : 'transparent',
-                    }}
-                  >
-                    <BarChart3 size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSongInitialQuery('');
-                      setSongSearchOpen((v) => !v);
-                      setPickerOpen(false);
-                      setGamePickerOpen(false);
-                      setPollOpen(false);
-                    }}
-                    aria-label="Search Spotify song"
-                    title="Share Spotify song (/song)"
-                    className="p-2 rounded-xl border studio-smooth cursor-pointer shrink-0"
-                    style={{
-                      borderColor: 'var(--studio-border)',
-                      backgroundColor: songSearchOpen
-                        ? 'var(--studio-surface-muted)'
-                        : 'transparent',
-                    }}
-                  >
-                    <Music size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setGamePickerOpen((v) => !v);
-                      setPickerOpen(false);
-                      setSongSearchOpen(false);
-                      setPollOpen(false);
-                    }}
-                    aria-label="Open chat mini-games"
-                    title="Mini-games (/game)"
-                    className="p-2 rounded-xl border studio-smooth cursor-pointer shrink-0"
-                    style={{
-                      borderColor: 'var(--studio-border)',
-                      backgroundColor: gamePickerOpen
-                        ? 'var(--studio-surface-muted)'
-                        : 'transparent',
-                    }}
-                  >
-                    <Gamepad2 size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPickerOpen((o) => !o);
-                      setSongSearchOpen(false);
-                      setGamePickerOpen(false);
-                      setPollOpen(false);
-                    }}
-                    aria-label="Open direct message sticker picker"
-                    title="Cat stickers"
-                    className="p-2 rounded-xl border studio-smooth cursor-pointer shrink-0"
-                    style={{
-                      borderColor: 'var(--studio-border)',
-                      backgroundColor: pickerOpen
-                        ? 'var(--studio-surface-muted)'
-                        : 'transparent',
-                    }}
-                  >
-                    <SmilePlus size={15} />
-                  </button>
-                </div>
-
-                <span
-                  className="hidden sm:inline text-[11px] font-mono-tabular"
-                  style={{ color: 'var(--studio-ink-muted)' }}
-                >
-                  @mention · /poll · /song · /game
-                </span>
               </div>
             </div>
           </form>

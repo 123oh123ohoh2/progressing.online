@@ -3,7 +3,6 @@ import type {
   ChannelMessage,
   ChatChannel,
   ChatGameData,
-  ChatPollData,
   ChatReplyRef,
   ChatSongData,
   DirectMessage,
@@ -34,6 +33,9 @@ export interface BackendUser {
   streak?: number;
   adminRole?: string;
   lastActive?: string;
+  last_active?: string;
+  lastSeen?: string;
+  last_seen?: string;
   spotifyAccount?: { connected?: boolean; displayName?: string };
   robloxAccount?: { connected?: boolean; robloxUsername?: string };
 }
@@ -66,17 +68,14 @@ export interface BackendChatRoom {
   label?: string;
   topic?: string;
   unreadCount?: number;
-  memberCount?: number;
-  joined?: boolean;
-  isPrivate?: boolean;
-  createdBy?: string | null;
-  inviteCode?: string | null;
-  communityMods?: string[];
 }
 
 export interface BackendConversation {
   room: string;
   with: string;
+  lastReadAt?: string;
+  peerLastReadAt?: string;
+  lastReadBy?: Record<string, string>;
   lastMessage?: {
     id?: string;
     author?: string;
@@ -98,9 +97,13 @@ export interface BackendChatMessage {
   replyTo?: ChatReplyRef | null;
   songData?: ChatSongData | null;
   gameData?: ChatGameData | null;
-  pollData?: ChatPollData | null;
-  votes?: Record<string, string[]>;
-  closesAt?: string | null;
+  readBy?: string[];
+  seenBy?: string[];
+  seen?: boolean;
+  isRead?: boolean;
+  read?: boolean;
+  seenAt?: string;
+  readAt?: string;
   time?: string;
   reactions?: Record<string, string[]>;
 }
@@ -472,9 +475,28 @@ export function formatRelativeTime(iso?: string): string {
 
 export function formatClockTime(iso?: string): string {
   if (!iso) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  const trimmed = iso.trim();
+  if (!trimmed) return '';
+  // Convert legacy 24-hour "HH:mm" strings (e.g. "14:09" -> "2:09 PM", "09:20" -> "9:20 AM")
+  const hhmmMatch = trimmed.match(/^(\d{1,2}):(\d{2})$/);
+  if (hhmmMatch) {
+    const h24 = Number(hhmmMatch[1]);
+    const mins = hhmmMatch[2];
+    if (h24 >= 0 && h24 <= 23 && Number(mins) >= 0 && Number(mins) <= 59) {
+      const suffix = h24 >= 12 ? 'PM' : 'AM';
+      const h12 = h24 % 12 || 12;
+      return `${h12}:${mins} ${suffix}`;
+    }
+  }
+  // Leave already formatted 12-hour or human labels (e.g. "Yesterday", "2:09 PM") intact
+  if (/^\d{1,2}:\d{2}\s*(AM|PM)$/i.test(trimmed)) return trimmed.toUpperCase();
+  const date = new Date(trimmed);
+  if (Number.isNaN(date.getTime())) return trimmed;
+  const h24 = date.getHours();
+  const suffix = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 || 12;
+  const mins = String(date.getMinutes()).padStart(2, '0');
+  return `${h12}:${mins} ${suffix}`;
 }
 
 export function normalizeBackendCategory(
@@ -544,7 +566,7 @@ export function mapBackendUserToMaker(
     email: user.email ?? null,
     emailNotifications: user.emailNotifications,
     adminRole: user.adminRole,
-    lastActive: user.lastActive,
+    lastActive: user.lastActive || user.last_active || user.lastSeen || user.last_seen,
     spotifyAccount: user.spotifyAccount,
     robloxAccount: user.robloxAccount,
   };
@@ -642,25 +664,18 @@ export function mapBackendRoomToChannel(room: BackendChatRoom): ChatChannel {
     slug: (room.label || room.room).replace(/^#/, ''),
     topic: room.topic || 'Studio channel',
     unreadCount: room.unreadCount ?? 0,
-    memberCount: typeof room.memberCount === 'number' ? room.memberCount : undefined,
-    joined: room.joined,
-    isPrivate: Boolean(room.isPrivate),
-    createdBy: room.createdBy ?? null,
-    inviteCode: room.inviteCode ?? null,
-    communityMods: Array.isArray(room.communityMods) ? room.communityMods : [],
   };
 }
 
 function resolveMessageType(
   rawType?: string,
   songData?: ChatSongData | null,
-  gameData?: ChatGameData | null,
-  pollData?: ChatPollData | null
+  gameData?: ChatGameData | null
 ): ChannelMessage['msgType'] {
   if (songData || rawType === 'song') return 'song';
   if (gameData || rawType === 'game') return 'game';
-  if (pollData || rawType === 'poll') return 'poll';
   if (rawType === 'join') return 'join';
+  if (rawType === 'poll') return 'poll';
   if (rawType === 'listentogether') return 'listentogether';
   return 'text';
 }
@@ -677,22 +692,18 @@ export function mapBackendMessageToChannelMessage(
   }));
   const songData = msg.songData || undefined;
   const gameData = msg.gameData || undefined;
-  const pollData = msg.pollData || undefined;
 
   return {
     id: msg.id,
     channelId: msg.room,
     authorId: msg.author,
     text: cleanText,
-    msgType: resolveMessageType(msg.msgType || msg.type, songData, gameData, pollData),
+    msgType: resolveMessageType(msg.msgType || msg.type, songData, gameData),
     stickerUrl,
     imageUrl: msg.image || undefined,
     replyTo: msg.replyTo || undefined,
     songData,
     gameData,
-    pollData,
-    votes: msg.votes || undefined,
-    closesAt: msg.closesAt ?? undefined,
     createdAt: formatClockTime(msg.time),
     reactions,
   };
@@ -700,26 +711,50 @@ export function mapBackendMessageToChannelMessage(
 
 export function mapBackendConversationToDmThread(
   conv: BackendConversation,
-  messages: BackendChatMessage[] = []
+  messages: BackendChatMessage[] = [],
+  currentUsername?: string | null
 ): DirectThread {
+  const meLower = currentUsername?.toLowerCase() ?? null;
+  const peerLower = conv.with?.toLowerCase() ?? null;
+  const peerReadIso =
+    conv.peerLastReadAt ||
+    (peerLower && conv.lastReadBy
+      ? Object.entries(conv.lastReadBy).find(([u]) => u.toLowerCase() === peerLower)?.[1]
+      : undefined);
+  const peerReadMs = peerReadIso ? Date.parse(peerReadIso) : Number.NaN;
+
   const mappedMessages: DirectMessage[] = messages.map((m) => {
     const { cleanText, stickerUrl } = extractStickerFromText(m.body);
     const songData = m.songData || undefined;
     const gameData = m.gameData || undefined;
-    const pollData = m.pollData || undefined;
+    const authorLower = m.author?.toLowerCase() ?? '';
+    const readers = [
+      ...(Array.isArray(m.readBy) ? m.readBy : []),
+      ...(Array.isArray(m.seenBy) ? m.seenBy : []),
+    ];
+    const readByOthers = readers.some((u) => {
+      const uLower = String(u || '').toLowerCase();
+      if (!uLower) return false;
+      return meLower ? uLower !== meLower : uLower !== authorLower;
+    });
+    const msgMs = m.time ? Date.parse(m.time) : Number.NaN;
+    const seenByCursor =
+      !Number.isNaN(peerReadMs) &&
+      !Number.isNaN(msgMs) &&
+      peerReadMs >= msgMs;
+    const rawSeenAt = m.seenAt || m.readAt || (seenByCursor ? peerReadIso : undefined);
     return {
       id: m.id,
       senderId: m.author,
       text: cleanText,
-      msgType: resolveMessageType(m.msgType || m.type, songData, gameData, pollData),
+      msgType: resolveMessageType(m.msgType || m.type, songData, gameData),
       stickerUrl,
       imageUrl: m.image || undefined,
       replyTo: m.replyTo || undefined,
       songData,
       gameData,
-      pollData,
-      votes: m.votes || undefined,
-      closesAt: m.closesAt ?? undefined,
+      seenByPeer: Boolean(m.seen || m.isRead || m.read || readByOthers || seenByCursor),
+      seenAt: rawSeenAt ? formatClockTime(rawSeenAt) : undefined,
       createdAt: formatClockTime(m.time),
     };
   });
@@ -740,7 +775,31 @@ export function mapBackendConversationToDmThread(
     id: conv.room,
     participantId: conv.with,
     unreadCount: conv.unreadCount ?? 0,
+    lastReadAt: conv.lastReadAt ? formatClockTime(conv.lastReadAt) : undefined,
     messages: mappedMessages,
+  };
+}
+
+export function mergeDmThreadReadState(
+  existing: DirectThread | undefined,
+  incoming: DirectThread
+): DirectThread {
+  if (!existing) return incoming;
+  const existingById = new Map(existing.messages.map((m) => [m.id, m]));
+  const mergedMessages = incoming.messages.map((m) => {
+    const prev = existingById.get(m.id);
+    if (!prev) return m;
+    const seenByPeer = Boolean(m.seenByPeer || prev.seenByPeer);
+    return {
+      ...m,
+      seenByPeer,
+      seenAt: m.seenAt || prev.seenAt,
+    };
+  });
+  return {
+    ...incoming,
+    lastReadAt: incoming.lastReadAt || existing.lastReadAt,
+    messages: mergedMessages,
   };
 }
 
@@ -789,64 +848,243 @@ export function makeDmRoomId(usernameA: string, usernameB: string): string {
   return `dm:${[usernameA, usernameB].sort().join(':')}`;
 }
 
-export type RichMessageSegment =
-  | { type: 'text'; value: string }
-  | { type: 'mention'; handle: string; raw: string }
-  | { type: 'url'; url: string };
-
-export function extractFirstHttpUrl(text: string): string | null {
-  if (!text) return null;
-  const match = text.match(/https?:\/\/[^\s<>()]+/i);
-  if (!match) return null;
-  return match[0].replace(/[.,!?;:'"]+$/, '');
+export function formatInstagramLastActive(
+  maker?: { online?: boolean; lastActive?: string; statusText?: string } | null,
+  nowMs = Date.now()
+): string {
+  if (!maker) return 'Offline';
+  if (maker.online) {
+    return maker.statusText?.toLowerCase() === 'away' ? 'Away' : 'Active now';
+  }
+  if (maker.lastActive) {
+    const ts = new Date(maker.lastActive).getTime();
+    if (!Number.isNaN(ts)) {
+      const diffMs = Math.max(0, nowMs - ts);
+      const mins = Math.floor(diffMs / 60_000);
+      const hours = Math.floor(diffMs / 3_600_000);
+      const days = Math.floor(diffMs / 86_400_000);
+      if (mins < 2) return 'Active just now';
+      if (mins < 60) return `Active ${mins}m ago`;
+      if (hours < 24) return `Active ${hours}h ago`;
+      if (days === 1) return 'Active yesterday';
+      if (days < 7) return `Active ${days}d ago`;
+      return 'Offline';
+    }
+  }
+  const fallbackMatch = maker.statusText?.match(/\b(\d+[mhd]\s+ago|just now)\b/i);
+  if (fallbackMatch) {
+    return `Active ${fallbackMatch[1].toLowerCase()}`;
+  }
+  return 'Offline';
 }
+
+export type RichMessageSegment =
+  | { type: 'text'; text: string }
+  | { type: 'mention'; handle: string }
+  | { type: 'url'; url: string };
 
 export function parseRichMessageSegments(text: string): RichMessageSegment[] {
   if (!text) return [];
-  const tokenRe = /(https?:\/\/[^\s<>()]+)|(^|[^a-zA-Z0-9_.])@([a-zA-Z0-9_.]{2,20})/g;
+  const tokenRe = /(https?:\/\/[^\s<]+)|(^|[^a-zA-Z0-9_./])@([a-zA-Z0-9_.]{2,20})/g;
   const segments: RichMessageSegment[] = [];
-  let cursor = 0;
+  let lastIndex = 0;
   let match: RegExpExecArray | null;
 
-  while ((match = tokenRe.exec(text)) !== null) {
-    if (match[1]) {
-      if (match.index > cursor) {
-        segments.push({ type: 'text', value: text.slice(cursor, match.index) });
-      }
-      const rawUrl = match[1];
-      const cleanUrl = rawUrl.replace(/[.,!?;:'"]+$/, '');
-      const trailing = rawUrl.slice(cleanUrl.length);
-      segments.push({ type: 'url', url: cleanUrl });
-      if (trailing) {
-        segments.push({ type: 'text', value: trailing });
-      }
-      cursor = match.index + rawUrl.length;
-    } else if (match[3]) {
-      const prefix = match[2] || '';
-      const handleRaw = match[3].replace(/\.+$/, '');
-      const trailingDots = match[3].slice(handleRaw.length);
-      const mentionStart = match.index + prefix.length;
-      if (mentionStart > cursor) {
-        segments.push({ type: 'text', value: text.slice(cursor, mentionStart) });
-      }
-      if (handleRaw.length >= 2) {
-        segments.push({
-          type: 'mention',
-          handle: handleRaw.toLowerCase(),
-          raw: `@${handleRaw}`,
-        });
-      } else {
-        segments.push({ type: 'text', value: `@${handleRaw}` });
-      }
-      if (trailingDots) {
-        segments.push({ type: 'text', value: trailingDots });
-      }
-      cursor = match.index + match[0].length;
+  const pushText = (chunk: string) => {
+    if (!chunk) return;
+    const prev = segments[segments.length - 1];
+    if (prev && prev.type === 'text') {
+      prev.text += chunk;
+    } else {
+      segments.push({ type: 'text', text: chunk });
     }
+  };
+
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      pushText(text.slice(lastIndex, match.index));
+    }
+
+    if (match[1]) {
+      const urlRaw = match[1];
+      const trimmedUrl = urlRaw.replace(/[),.!?;:]+$/, '');
+      const trailing = urlRaw.slice(trimmedUrl.length);
+      segments.push({ type: 'url', url: trimmedUrl });
+      if (trailing) pushText(trailing);
+    } else {
+      const prefix = match[2] ?? '';
+      if (prefix) pushText(prefix);
+      const rawHandle = match[3];
+      const cleanHandle = rawHandle.replace(/\.+$/, '');
+      const trailingDots = rawHandle.slice(cleanHandle.length);
+      if (cleanHandle.length >= 2) {
+        segments.push({ type: 'mention', handle: cleanHandle });
+        if (trailingDots) pushText(trailingDots);
+      } else {
+        pushText(`@${rawHandle}`);
+      }
+    }
+
+    lastIndex = match.index + match[0].length;
   }
 
-  if (cursor < text.length) {
-    segments.push({ type: 'text', value: text.slice(cursor) });
+  if (lastIndex < text.length) {
+    pushText(text.slice(lastIndex));
   }
+
   return segments;
 }
+
+export function getActiveMentionQuery(
+  text: string,
+  cursorPos = text.length
+): { query: string; startIndex: number; endIndex: number } | null {
+  const uptoCursor = text.slice(0, cursorPos);
+  const match = uptoCursor.match(/(?:^|\s)@([a-zA-Z0-9_.]*)$/);
+  if (!match) return null;
+  const query = match[1] ?? '';
+  const atOffset = uptoCursor.lastIndexOf('@');
+  if (atOffset < 0) return null;
+  return {
+    query,
+    startIndex: atOffset,
+    endIndex: cursorPos,
+  };
+}
+
+export interface NormalizedRobloxActivity {
+  connected: boolean;
+  robloxUsername?: string;
+  profileUrl?: string;
+  avatarUrl?: string;
+  state: 'in_game' | 'in_studio' | 'online' | 'offline';
+  gameName: string | null;
+  gameUrl: string;
+  gameIconUrl?: string;
+  inlineLabel: string | null;
+}
+
+const GENERIC_ROBLOX_LOCATIONS = new Set([
+  'website',
+  'playing',
+  'in game',
+  'ingame',
+  'studio',
+  'in studio',
+  'offline',
+  'roblox',
+  'online',
+  'roblox studio',
+]);
+
+export function normalizeRobloxPresence(
+  data?: {
+    connected?: boolean;
+    robloxUsername?: string;
+    avatarUrl?: string;
+    profileUrl?: string;
+    presence?: {
+      inGame?: boolean;
+      inStudio?: boolean;
+      isInStudio?: boolean;
+      online?: boolean;
+      isOnline?: boolean;
+      userPresenceType?: number;
+      status?: string;
+      gameName?: string | null;
+      placeName?: string | null;
+      lastLocation?: string | null;
+      gameUrl?: string | null;
+      gameIconUrl?: string | null;
+      placeId?: number | string | null;
+    } | null;
+  } | null
+): NormalizedRobloxActivity | null {
+  if (!data) return null;
+  const p = data.presence ?? null;
+  const statusLower = (p?.status ?? '').trim().toLowerCase();
+
+  const inGame =
+    Boolean(p?.inGame) ||
+    p?.userPresenceType === 2 ||
+    statusLower === 'ingame' ||
+    statusLower === 'in_game' ||
+    statusLower === 'playing';
+  const inStudio =
+    !inGame &&
+    (Boolean(p?.inStudio || p?.isInStudio) ||
+      p?.userPresenceType === 3 ||
+      statusLower === 'instudio' ||
+      statusLower === 'in_studio');
+  const isOnline =
+    !inGame &&
+    !inStudio &&
+    (Boolean(p?.online || p?.isOnline) ||
+      p?.userPresenceType === 1 ||
+      statusLower === 'online' ||
+      statusLower === 'website');
+
+  const state: NormalizedRobloxActivity['state'] = inGame
+    ? 'in_game'
+    : inStudio
+    ? 'in_studio'
+    : isOnline
+    ? 'online'
+    : 'offline';
+
+  const candidates = [p?.gameName, p?.placeName, p?.lastLocation];
+  let specificGame: string | null = null;
+  for (const raw of candidates) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (GENERIC_ROBLOX_LOCATIONS.has(trimmed.toLowerCase())) continue;
+    specificGame = trimmed;
+    break;
+  }
+
+  const rawGameUrl =
+    typeof p?.gameUrl === 'string' && /^https?:\/\//i.test(p.gameUrl.trim())
+      ? p.gameUrl.trim()
+      : null;
+  const fallbackPlaceUrl =
+    p?.placeId !== undefined && p?.placeId !== null && String(p.placeId).trim() !== ''
+      ? `https://www.roblox.com/games/${encodeURIComponent(String(p.placeId).trim())}`
+      : null;
+  const profileUrl =
+    typeof data.profileUrl === 'string' && /^https?:\/\//i.test(data.profileUrl.trim())
+      ? data.profileUrl.trim()
+      : undefined;
+
+  const gameUrl = rawGameUrl || fallbackPlaceUrl || profileUrl || 'https://www.roblox.com';
+
+  let inlineLabel: string | null = null;
+  let gameName: string | null = null;
+  if (state === 'in_game') {
+    gameName = specificGame;
+    inlineLabel = specificGame ? `Playing ${specificGame}` : 'Playing Roblox';
+  } else if (state === 'in_studio') {
+    gameName = specificGame || 'Roblox Studio';
+    inlineLabel = specificGame
+      ? `In Roblox Studio — ${specificGame}`
+      : 'In Roblox Studio';
+  } else if (state === 'online') {
+    inlineLabel = 'Online on Roblox';
+  }
+
+  return {
+    connected: Boolean(data.connected ?? true),
+    robloxUsername: data.robloxUsername,
+    profileUrl,
+    avatarUrl: data.avatarUrl,
+    state,
+    gameName,
+    gameUrl,
+    gameIconUrl:
+      typeof p?.gameIconUrl === 'string' && p.gameIconUrl.trim()
+        ? p.gameIconUrl.trim()
+        : undefined,
+    inlineLabel,
+  };
+}
+

@@ -22,7 +22,11 @@ import {
   type SpotifyNowPlayingResponse,
   type SteamNowPlayingResponse,
 } from '../services/progressApi';
-import { mapBackendPostToPin, mapBackendUserToMaker } from '../utils/backendAdapter';
+import {
+  mapBackendPostToPin,
+  mapBackendUserToMaker,
+  normalizeRobloxPresence,
+} from '../utils/backendAdapter';
 import { MakerAvatar } from './MakerAvatar';
 import { PinSpecimenVisual } from './PinSpecimenVisual';
 import { SpotifyNowPlayingCard } from './SpotifyNowPlayingCard';
@@ -124,6 +128,8 @@ export function PublicProfileView({
         setFetchedMaker({
           ...knownMaker,
           ...mapped,
+          lastActive: mapped.lastActive ?? knownMaker?.lastActive,
+          statusText: mapped.lastActive ? mapped.statusText : (knownMaker?.statusText ?? mapped.statusText),
           following: knownMaker?.following ?? mapped.following,
         });
 
@@ -185,7 +191,11 @@ export function PublicProfileView({
 
   const followersCount = maker?.followersCount ?? maker?.followers?.length ?? 0;
   const followingCount = maker?.followingCount ?? maker?.followingHandles?.length ?? 0;
-  const lastActiveText = formatLastActive(maker?.lastActive);
+  const lastActiveText = maker?.online
+    ? maker.statusText?.toLowerCase() === 'away'
+      ? 'away'
+      : 'active now'
+    : formatLastActive(maker?.lastActive);
 
   if (loading && !maker) {
     return (
@@ -235,15 +245,35 @@ export function PublicProfileView({
   }
 
   const nowPlayingTrack = spotifyNP?.playing ?? null;
-  const robloxGame = robloxPresence?.presence?.inGame ? robloxPresence.presence : null;
+  const robloxActivity = normalizeRobloxPresence(robloxPresence);
+  const robloxGame =
+    robloxActivity &&
+    (robloxActivity.state === 'in_game' || robloxActivity.state === 'in_studio')
+      ? robloxActivity
+      : null;
   const steamGame = steamNP?.playing?.gameName ? steamNP.playing : null;
   const hasActivity = Boolean(nowPlayingTrack || robloxGame || steamGame);
-  const inlineActivityLabel =
-    robloxGame?.gameName ||
-    steamGame?.gameName ||
-    (nowPlayingTrack?.isPlaying && nowPlayingTrack.trackName
-      ? nowPlayingTrack.trackName
-      : null);
+  const inlineGameLabel =
+    robloxGame?.inlineLabel ||
+    (steamGame?.gameName ? `Playing ${steamGame.gameName}` : null) ||
+    (robloxActivity?.state === 'online' ? robloxActivity.inlineLabel : null);
+  const inlineSpotifyLabel =
+    !inlineGameLabel && nowPlayingTrack?.isPlaying && nowPlayingTrack.trackName
+      ? `Listening to ${nowPlayingTrack.trackName}`
+      : null;
+  const makerWithActivity: MakerProfile =
+    nowPlayingTrack?.isPlaying && nowPlayingTrack.trackName
+      ? {
+          ...maker,
+          listeningActivity: {
+            trackName: nowPlayingTrack.trackName,
+            artistNames: nowPlayingTrack.artistNames || nowPlayingTrack.artistName,
+            albumArt: nowPlayingTrack.albumArt,
+            trackUrl: nowPlayingTrack.trackUrl,
+            isPlaying: true,
+          },
+        }
+      : maker;
 
   const followHandlesList =
     followListMode === 'followers'
@@ -287,14 +317,17 @@ export function PublicProfileView({
 
       {/* Hero Header Card */}
       <section
-        className="rounded-2xl border overflow-hidden"
+        className="rounded-2xl border overflow-visible relative"
         style={{
           backgroundColor: 'var(--studio-surface)',
           borderColor: 'var(--studio-border)',
         }}
       >
         {maker.bannerImage && !bannerError && (
-          <div className="w-full h-44 sm:h-52 overflow-hidden border-b" style={{ borderColor: 'var(--studio-border)' }}>
+          <div
+            className="w-full h-44 sm:h-52 rounded-t-2xl overflow-hidden border-b"
+            style={{ borderColor: 'var(--studio-border)' }}
+          >
             <img
               src={maker.bannerImage}
               alt={`${maker.name} banner`}
@@ -308,14 +341,28 @@ export function PublicProfileView({
           <div className="flex flex-col md:flex-row md:items-start justify-between gap-6">
             <div className="flex items-start gap-4 sm:gap-5">
               <div className="flex flex-col items-center gap-1.5 shrink-0">
-                <MakerAvatar maker={maker} size="xl" showOnlineDot />
+                <MakerAvatar
+                  maker={makerWithActivity}
+                  size="xl"
+                  showOnlineDot
+                  showOfflineDot
+                  framed
+                />
                 <span
                   className="text-[10px] font-mono-tabular uppercase tracking-wider"
                   style={{
-                    color: maker.online ? 'var(--studio-online)' : 'var(--studio-ink-muted)',
+                    color: makerWithActivity.listeningActivity?.isPlaying
+                      ? '#1DB954'
+                      : maker.online
+                      ? 'var(--studio-online)'
+                      : 'var(--studio-ink-muted)',
                   }}
                 >
-                  {maker.online ? 'Online' : 'Offline'}
+                  {makerWithActivity.listeningActivity?.isPlaying
+                    ? 'Listening'
+                    : maker.online
+                    ? 'Online'
+                    : 'Offline'}
                 </span>
               </div>
 
@@ -332,20 +379,22 @@ export function PublicProfileView({
                   style={{ color: 'var(--studio-ink-muted)' }}
                 >
                   <span>@{maker.handle}</span>
-                  <span>·</span>
-                  <span>{maker.role}</span>
                   {lastActiveText && (
                     <>
                       <span>·</span>
                       <span>{lastActiveText}</span>
                     </>
                   )}
-                  {inlineActivityLabel && (
+                  {(inlineGameLabel || inlineSpotifyLabel) && (
                     <>
                       <span>·</span>
-                      <span className="inline-flex items-center gap-1 text-emerald-500 font-semibold">
-                        <Music size={11} />
-                        <span>Now playing — {inlineActivityLabel}</span>
+                      <span
+                        className={`inline-flex items-center gap-1 font-semibold ${
+                          inlineGameLabel ? 'text-rose-500' : 'text-emerald-500'
+                        }`}
+                      >
+                        {inlineGameLabel ? <Gamepad2 size={11} /> : <Music size={11} />}
+                        <span>{inlineGameLabel || inlineSpotifyLabel}</span>
                       </span>
                     </>
                   )}
@@ -504,12 +553,16 @@ export function PublicProfileView({
 
       {/* Live Activity Grid (Spotify / Roblox / Steam) */}
       {hasActivity && (
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {nowPlayingTrack && <SpotifyNowPlayingCard track={nowPlayingTrack} />}
+        <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {nowPlayingTrack && (
+            <div className={!robloxGame && !steamGame ? 'md:col-span-2' : ''}>
+              <SpotifyNowPlayingCard track={nowPlayingTrack} />
+            </div>
+          )}
 
           {robloxGame && (
             <a
-              href={robloxGame.gameUrl || 'https://www.roblox.com'}
+              href={robloxGame.gameUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="rounded-2xl border p-4 flex items-center gap-3 studio-smooth hover:-translate-y-0.5"
@@ -522,6 +575,7 @@ export function PublicProfileView({
                 <img
                   src={robloxGame.gameIconUrl}
                   alt={robloxGame.gameName || 'Roblox'}
+                  referrerPolicy="no-referrer"
                   className="w-12 h-12 rounded-xl object-cover shrink-0"
                 />
               ) : (
@@ -531,11 +585,15 @@ export function PublicProfileView({
               )}
               <div className="min-w-0">
                 <div className="text-[10px] font-mono-tabular uppercase tracking-wider text-rose-500 font-semibold">
-                  Playing on Roblox
+                  {robloxGame.state === 'in_studio'
+                    ? 'In Roblox Studio'
+                    : 'Playing on Roblox'}
                 </div>
-                <div className="text-xs font-semibold truncate">{robloxGame.gameName || 'Roblox'}</div>
+                <div className="text-xs font-semibold truncate">
+                  {robloxGame.gameName || 'Roblox'}
+                </div>
                 <div className="text-[11px] truncate" style={{ color: 'var(--studio-ink-muted)' }}>
-                  {robloxPresence?.robloxUsername || maker.handle}
+                  {robloxGame.robloxUsername || maker.handle}
                 </div>
               </div>
             </a>

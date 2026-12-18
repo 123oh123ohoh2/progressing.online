@@ -103,7 +103,7 @@ export function ExploreFeedView({
               <div className="flex items-center gap-3 min-w-0">
                 <img
                   src={DAILY_PROMPT_MASCOT}
-                  alt="Daily prompt companion"
+                  alt="Announcement companion"
                   referrerPolicy="no-referrer"
                   className="w-11 h-11 object-contain shrink-0 sticker-outline-safe hidden sm:block"
                 />

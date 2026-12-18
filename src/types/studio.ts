@@ -57,6 +57,13 @@ export interface MakerProfile {
   lastActive?: string;
   spotifyAccount?: { connected?: boolean; displayName?: string };
   robloxAccount?: { connected?: boolean; robloxUsername?: string };
+  listeningActivity?: {
+    trackName: string;
+    artistNames?: string;
+    albumArt?: string;
+    trackUrl?: string;
+    isPlaying: boolean;
+  } | null;
 }
 
 export interface PinComment {
@@ -147,19 +154,6 @@ export interface ChatGameData {
   optionB?: string;
 }
 
-export interface ChatPollData {
-  question: string;
-  options: string[];
-}
-
-export interface LinkPreviewData {
-  url: string;
-  siteName?: string;
-  title?: string;
-  description?: string;
-  image?: string;
-}
-
 export type SoloGameId = 'snake' | 'memory' | 'reaction' | 'scramble' | 'typing';
 
 export interface SpotifySearchTrack {
@@ -180,8 +174,6 @@ export interface ChatSendPayload {
   replyTo?: ChatReplyRef | null;
   songData?: ChatSongData;
   gameData?: ChatGameData;
-  pollData?: ChatPollData;
-  closesAt?: string | null;
 }
 
 export interface ChannelMessage {
@@ -195,9 +187,6 @@ export interface ChannelMessage {
   replyTo?: ChatReplyRef | null;
   songData?: ChatSongData;
   gameData?: ChatGameData;
-  pollData?: ChatPollData;
-  votes?: Record<string, string[]>;
-  closesAt?: string | null;
   codeSnippet?: string;
   createdAt: string;
   reactions: { emoji: string; count: number; reacted: boolean }[];
@@ -208,12 +197,6 @@ export interface ChatChannel {
   slug: string;
   topic: string;
   unreadCount: number;
-  memberCount?: number;
-  joined?: boolean;
-  isPrivate?: boolean;
-  createdBy?: string | null;
-  inviteCode?: string | null;
-  communityMods?: string[];
 }
 
 export interface DirectMessage {
@@ -226,9 +209,8 @@ export interface DirectMessage {
   replyTo?: ChatReplyRef | null;
   songData?: ChatSongData;
   gameData?: ChatGameData;
-  pollData?: ChatPollData;
-  votes?: Record<string, string[]>;
-  closesAt?: string | null;
+  seenByPeer?: boolean;
+  seenAt?: string;
   createdAt: string;
 }
 
@@ -236,6 +218,7 @@ export interface DirectThread {
   id: string;
   participantId: string;
   unreadCount: number;
+  lastReadAt?: string;
   messages: DirectMessage[];
 }
 

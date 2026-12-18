@@ -6,6 +6,8 @@ import {
   Search,
   SlidersHorizontal,
   Users,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
 import { BoardsView } from './components/BoardsView';
@@ -13,6 +15,15 @@ import { ChannelsView } from './components/ChannelsView';
 import { CommandPalette } from './components/CommandPalette';
 import { ComposePinModal } from './components/ComposePinModal';
 import { CustomizerDrawer } from './components/CustomizerDrawer';
+import {
+  getSoundConfig,
+  toggleSoundEnabled,
+  playSendSound,
+  playReceiveSound,
+  playDmSound,
+  playReactionSound,
+  playNotificationSound,
+} from './utils/soundEffects';
 import { DirectMessagesView } from './components/DirectMessagesView';
 import { ExploreFeedView } from './components/ExploreFeedView';
 import { LeftSidebar } from './components/LeftSidebar';
@@ -27,24 +38,18 @@ import { PublicProfileView } from './components/PublicProfileView';
 import { RightOnlineRail } from './components/RightOnlineRail';
 import { WatchTogetherView } from './components/WatchTogetherView';
 import {
-  acceptRoomInvite,
-  createChatRoom,
   createChatWebSocket,
   createLiveComment,
   createLivePost,
   deleteLiveAccount,
   deleteLivePost,
-  fetchChatRooms,
-  fetchInviteInfo,
   fetchLiveWorkspace,
   fetchMe,
   fetchPostComments,
   fetchPostDetail,
   fetchRoomMessages,
-  generateRoomInvite,
+  fetchSpotifyNowPlaying,
   getAuthToken,
-  joinChatRoom,
-  leaveChatRoom,
   markAllNotificationsSeen,
   markRoomRead,
   reactChatMessage,
@@ -55,7 +60,6 @@ import {
   toggleLikeLivePost,
   updateLiveProfile,
   uploadImageDataUrl,
-  voteChatPoll,
 } from './services/progressApi';
 import {
   buildSafeRichPostHtml,
@@ -66,8 +70,10 @@ import {
   mapBackendMessageToChannelMessage,
   mapBackendNotification,
   mapBackendPostToPin,
+  formatClockTime,
   mapBackendRoomToChannel,
   mapBackendUserToMaker,
+  mergeDmThreadReadState,
   type BackendChatMessage,
   type BackendNotification,
   type BackendUser,
@@ -172,6 +178,9 @@ export default function App() {
   const [pins, setPins] = useState<ProgressPin[]>(initial.pins);
   const [boards, setBoards] = useState<SavedBoard[]>(initial.boards);
   const [makers, setMakers] = useState<MakerProfile[]>(initial.makers);
+  const [listeningByUser, setListeningByUser] = useState<
+    Record<string, NonNullable<MakerProfile['listeningActivity']>>
+  >({});
   const [channels, setChannels] = useState<ChatChannel[]>(initial.channels);
   const [channelMessages, setChannelMessages] = useState<ChannelMessage[]>(
     initial.channelMessages
@@ -205,6 +214,20 @@ export default function App() {
   const [profileInitialSettingsTab, setProfileInitialSettingsTab] = useState<
     ProfileSettingsTab | undefined
   >(undefined);
+  const [soundEnabled, setSoundEnabled] = useState(() => getSoundConfig().enabled);
+
+  useEffect(() => {
+    const handleSoundChange = (e: Event) => {
+      const custom = e as CustomEvent<{ enabled: boolean }>;
+      if (custom.detail && typeof custom.detail.enabled === 'boolean') {
+        setSoundEnabled(custom.detail.enabled);
+      }
+    };
+    window.addEventListener('studio-sound-config-changed', handleSoundChange);
+    return () => {
+      window.removeEventListener('studio-sound-config-changed', handleSoundChange);
+    };
+  }, []);
 
   const handleUpdateProfile = async (updates: Partial<MakerProfile>) => {
     setMakers((prev) =>
@@ -216,6 +239,21 @@ export default function App() {
       )
     );
     if (!liveUser) return;
+    if (updates.robloxAccount !== undefined || updates.spotifyAccount !== undefined) {
+      setLiveUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              ...(updates.robloxAccount !== undefined
+                ? { robloxAccount: updates.robloxAccount }
+                : {}),
+              ...(updates.spotifyAccount !== undefined
+                ? { spotifyAccount: updates.spotifyAccount }
+                : {}),
+            }
+          : prev
+      );
+    }
     const apiPayload: Record<string, unknown> = {};
     if (updates.name !== undefined) apiPayload.name = updates.name;
     if (updates.bio !== undefined) apiPayload.bio = updates.bio;
@@ -241,20 +279,6 @@ export default function App() {
   const [liveDailyPrompt, setLiveDailyPrompt] = useState<string | null>(null);
   const [activeLiveChannelId, setActiveLiveChannelId] = useState<string>('global');
   const [typingByRoom, setTypingByRoom] = useState<Record<string, string[]>>({});
-  const [pendingInviteCode, setPendingInviteCode] = useState<string | null>(() => {
-    try {
-      return new URLSearchParams(window.location.search).get('invite');
-    } catch {
-      return null;
-    }
-  });
-  const [pendingDmWith, setPendingDmWith] = useState<string | null>(() => {
-    try {
-      return new URLSearchParams(window.location.search).get('with');
-    } catch {
-      return null;
-    }
-  });
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -401,13 +425,14 @@ export default function App() {
     );
 
     const mappedThreads = data.conversations.map((conv) =>
-      mapBackendConversationToDmThread(conv)
+      mapBackendConversationToDmThread(conv, [], user.username)
     );
     if (mappedThreads.length > 0) {
       const topMsgs = await fetchRoomMessages(mappedThreads[0].id, 50);
       mappedThreads[0] = mapBackendConversationToDmThread(
         data.conversations[0],
-        topMsgs
+        topMsgs,
+        user.username
       );
       setActiveDmThreadId(mappedThreads[0].id);
     } else {
@@ -456,13 +481,7 @@ export default function App() {
     }
 
     const token = getAuthToken();
-    if (!token) {
-      if (params.get('invite')) {
-        setAuthModalOpen(true);
-        showToast('Sign in to accept community invite.');
-      }
-      return;
-    }
+    if (!token) return;
     let cancelled = false;
     fetchMe().then((meUser) => {
       if (cancelled || !meUser) return;
@@ -473,71 +492,6 @@ export default function App() {
       cancelled = true;
     };
   }, [hydrateLiveWorkspace, showToast]);
-
-  const refreshLiveChannels = useCallback(async () => {
-    const rooms = await fetchChatRooms();
-    if (!rooms.length) return;
-    const roomList = rooms.map(mapBackendRoomToChannel);
-    if (!roomList.some((r) => r.id === 'global')) {
-      roomList.unshift({
-        id: 'global',
-        slug: 'global',
-        topic: 'Community lounge on progressing.online',
-        unreadCount: 0,
-        joined: true,
-      });
-    }
-    setChannels(roomList);
-  }, []);
-
-  // Process pending community invite (?invite=CODE) once authenticated
-  useEffect(() => {
-    if (!liveUser || !pendingInviteCode) return;
-    let cancelled = false;
-    const code = pendingInviteCode;
-    setPendingInviteCode(null);
-
-    (async () => {
-      const info = await fetchInviteInfo(code);
-      if (cancelled) return;
-      if (!info || info.error || !info.room) {
-        showToast(info?.error || 'Invalid or expired invite link.');
-      } else {
-        const accepted = await acceptRoomInvite(code);
-        if (cancelled) return;
-        if (accepted.ok) {
-          await refreshLiveChannels();
-          const targetRoom = accepted.room || info.room;
-          setActiveLiveChannelId(targetRoom);
-          setActiveView('channels');
-          const msgs = await fetchRoomMessages(targetRoom, 50);
-          if (!cancelled) {
-            setChannelMessages((prev) => {
-              const others = prev.filter((m) => m.channelId !== targetRoom);
-              return [
-                ...others,
-                ...msgs.map((m) => mapBackendMessageToChannelMessage(m, liveUser.username)),
-              ];
-            });
-          }
-          showToast(`Joined #${info.label || targetRoom}!`);
-        } else {
-          showToast('Could not accept invite link.');
-        }
-      }
-      try {
-        const cleanUrl = new URL(window.location.href);
-        cleanUrl.searchParams.delete('invite');
-        window.history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search);
-      } catch {
-        window.history.replaceState(null, '', '/');
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [liveUser, pendingInviteCode, refreshLiveChannels, showToast]);
 
   // Persistent WebSocket for presence, notifications, channels, and DMs when signed in
   useEffect(() => {
@@ -570,13 +524,35 @@ export default function App() {
     }
     wsRef.current = ws;
 
+    const sendReadReceipt = () => {
+      if (
+        !document.hidden &&
+        room.startsWith('dm:') &&
+        ws.readyState === WebSocket.OPEN
+      ) {
+        void markRoomRead(room);
+        ws.send(JSON.stringify({ type: 'read', room }));
+      }
+    };
+
     const sendActivity = () => {
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'activity', active: !document.hidden }));
       }
+      sendReadReceipt();
     };
     ws.addEventListener('open', sendActivity);
     document.addEventListener('visibilitychange', sendActivity);
+
+    const READ_EVENT_TYPES = new Set([
+      'read',
+      'read-receipt',
+      'seen',
+      'room-read',
+      'mark-read',
+      'message-read',
+      'messages-read',
+    ]);
 
     ws.addEventListener('message', (event) => {
       if (closed) return;
@@ -587,84 +563,193 @@ export default function App() {
         return;
       }
 
-      const type = payload.type;
+      const type = String(payload.type || '').toLowerCase();
       if (type === 'global-presence' && payload.statuses) {
         const statuses = payload.statuses as Record<string, string>;
+        const nowIso = new Date().toISOString();
         setMakers((prev) =>
           prev.map((m) => {
             const st = statuses[m.id] || 'offline';
+            const nextOnline = st === 'online' || st === 'idle';
+            const nextLastActive = nextOnline
+              ? nowIso
+              : m.online
+              ? nowIso
+              : m.lastActive;
             return {
               ...m,
-              online: st === 'online' || st === 'idle',
+              online: nextOnline,
+              lastActive: nextLastActive,
               statusText: st === 'online' ? 'active now' : st === 'idle' ? 'away' : 'offline',
             };
           })
         );
+      } else if (READ_EVENT_TYPES.has(type)) {
+        const readRoom = String(payload.room || room);
+        const reader = String(
+          payload.username ||
+            payload.user ||
+            payload.reader ||
+            payload.author ||
+            payload.by ||
+            payload.from ||
+            ''
+        ).trim();
+        const myUsername = liveUserRef.current?.username;
+        if (reader && myUsername && reader.toLowerCase() === myUsername.toLowerCase()) {
+          return;
+        }
+        const readRoomLower = readRoom.toLowerCase();
+        const myLower = myUsername?.toLowerCase() ?? '';
+        const rawReadAt =
+          typeof payload.seenAt === 'string'
+            ? payload.seenAt
+            : typeof payload.readAt === 'string'
+            ? payload.readAt
+            : new Date().toISOString();
+        const nowClock = formatClockTime(rawReadAt);
+        setDmThreads((prev) =>
+          prev.map((t) =>
+            t.id.toLowerCase() === readRoomLower
+              ? {
+                  ...t,
+                  lastReadAt: nowClock,
+                  messages: t.messages.map((m) =>
+                    myLower && m.senderId.toLowerCase() === myLower && !m.seenByPeer
+                      ? { ...m, seenByPeer: true, seenAt: nowClock }
+                      : m
+                  ),
+                }
+              : t
+          )
+        );
       } else if (type === 'notification' && payload.notification) {
         const mapped = mapBackendNotification(payload.notification as BackendNotification);
-        setNotifications((prev) =>
-          prev.some((n) => n.id === mapped.id) ? prev : [mapped, ...prev]
-        );
-      } else if (type === 'typing') {
-        const typingUser = String(payload.username || payload.author || '').trim();
+        setNotifications((prev) => {
+          if (prev.some((n) => n.id === mapped.id)) return prev;
+          playNotificationSound();
+          return [mapped, ...prev];
+        });
+      } else if (type === 'typing' || type === 'stop-typing' || type === 'typing-stop') {
+        const typingUser = String(
+          payload.username || payload.author || payload.user || ''
+        ).trim();
         const typingRoom = String(payload.room || room);
-        if (!typingUser || typingUser === liveUserRef.current?.username) return;
-        const timerKey = `${typingRoom}::${typingUser}`;
+        const myUsername = liveUserRef.current?.username;
+        if (
+          !typingUser ||
+          (myUsername && typingUser.toLowerCase() === myUsername.toLowerCase())
+        ) {
+          return;
+        }
+        const isStopped =
+          type === 'stop-typing' ||
+          type === 'typing-stop' ||
+          payload.isTyping === false ||
+          payload.typing === false;
+        const timerKey = `${typingRoom}::${typingUser.toLowerCase()}`;
         if (typingTimersRef.current[timerKey]) {
           window.clearTimeout(typingTimersRef.current[timerKey]);
+          delete typingTimersRef.current[timerKey];
+        }
+        if (isStopped) {
+          setTypingByRoom((prev) => ({
+            ...prev,
+            [typingRoom]: (prev[typingRoom] || []).filter(
+              (u) => u.toLowerCase() !== typingUser.toLowerCase()
+            ),
+          }));
+          return;
         }
         setTypingByRoom((prev) => {
           const existing = prev[typingRoom] || [];
-          if (existing.includes(typingUser)) return prev;
+          if (existing.some((u) => u.toLowerCase() === typingUser.toLowerCase())) {
+            return prev;
+          }
           return { ...prev, [typingRoom]: [...existing, typingUser] };
         });
         typingTimersRef.current[timerKey] = window.setTimeout(() => {
           delete typingTimersRef.current[timerKey];
           setTypingByRoom((prev) => ({
             ...prev,
-            [typingRoom]: (prev[typingRoom] || []).filter((u) => u !== typingUser),
+            [typingRoom]: (prev[typingRoom] || []).filter(
+              (u) => u.toLowerCase() !== typingUser.toLowerCase()
+            ),
           }));
-        }, 3200);
+        }, 4200);
       } else if (type === 'message' && payload.message) {
         const msg = payload.message as BackendChatMessage;
         const username = liveUserRef.current?.username ?? null;
+        const myLower = username?.toLowerCase() ?? '';
         const msgRoom = msg.room || room;
-        const timerKey = `${msgRoom}::${msg.author}`;
+        const timerKey = `${msgRoom}::${(msg.author || '').toLowerCase()}`;
         if (typingTimersRef.current[timerKey]) {
           window.clearTimeout(typingTimersRef.current[timerKey]);
           delete typingTimersRef.current[timerKey];
         }
         setTypingByRoom((prev) =>
-          prev[msgRoom]?.includes(msg.author)
+          prev[msgRoom]?.some((u) => u.toLowerCase() === (msg.author || '').toLowerCase())
             ? {
                 ...prev,
-                [msgRoom]: prev[msgRoom].filter((u) => u !== msg.author),
+                [msgRoom]: prev[msgRoom].filter(
+                  (u) => u.toLowerCase() !== (msg.author || '').toLowerCase()
+                ),
               }
             : prev
         );
         if (msg.room && msg.room.startsWith('dm:')) {
           const mappedDm = mapBackendConversationToDmThread(
             { room: msg.room, with: msg.author },
-            [msg]
+            [msg],
+            username
           );
           const singleMsg = mappedDm.messages[0];
+          const isIncoming = myLower ? (msg.author || '').toLowerCase() !== myLower : true;
+          const nowClock = formatClockTime(new Date().toISOString());
+          if (
+            isIncoming &&
+            !document.hidden &&
+            ws.readyState === WebSocket.OPEN &&
+            room.toLowerCase() === msg.room.toLowerCase()
+          ) {
+            void markRoomRead(msg.room);
+            ws.send(JSON.stringify({ type: 'read', room: msg.room }));
+          }
+          if (isIncoming) {
+            playDmSound();
+          }
           setDmThreads((prev) =>
             prev.map((t) => {
-              if (t.id !== msg.room) return t;
+              if (t.id.toLowerCase() !== msg.room.toLowerCase()) return t;
               if (t.messages.some((m) => m.id === singleMsg.id)) return t;
-              return { ...t, messages: [...t.messages, singleMsg] };
+              const updatedExisting = isIncoming
+                ? t.messages.map((m) =>
+                    myLower && m.senderId.toLowerCase() === myLower && !m.seenByPeer
+                      ? { ...m, seenByPeer: true, seenAt: nowClock }
+                      : m
+                  )
+                : t.messages;
+              return { ...t, messages: [...updatedExisting, singleMsg] };
             })
           );
         } else {
           const mappedMsg = mapBackendMessageToChannelMessage(msg, username);
-          setChannelMessages((prev) =>
-            prev.some((m) => m.id === mappedMsg.id) ? prev : [...prev, mappedMsg]
-          );
+          setChannelMessages((prev) => {
+            if (prev.some((m) => m.id === mappedMsg.id)) return prev;
+            const isSelf = username
+              ? (mappedMsg.authorId || '').toLowerCase() === username.toLowerCase()
+              : false;
+            if (!isSelf) {
+              playReceiveSound();
+            }
+            return [...prev, mappedMsg];
+          });
         }
       } else if (type === 'reaction' && payload.messageId && payload.reactions) {
         const msgId = String(payload.messageId);
         const reactionsObj = payload.reactions as Record<string, string[]>;
         const username = liveUserRef.current?.username ?? null;
+        playReactionSound();
         setChannelMessages((prev) =>
           prev.map((m) =>
             m.id === msgId
@@ -679,22 +764,6 @@ export default function App() {
               : m
           )
         );
-      } else if (type === 'vote' && payload.messageId && payload.votes) {
-        const msgId = String(payload.messageId);
-        const nextVotes = payload.votes as Record<string, string[]>;
-        setChannelMessages((prev) =>
-          prev.map((m) => (m.id === msgId ? { ...m, votes: nextVotes } : m))
-        );
-        setDmThreads((prev) =>
-          prev.map((t) => ({
-            ...t,
-            messages: t.messages.map((m) =>
-              m.id === msgId ? { ...m, votes: nextVotes } : m
-            ),
-          }))
-        );
-      } else if (type === 'room-update') {
-        void refreshLiveChannels();
       }
     });
 
@@ -713,9 +782,174 @@ export default function App() {
     };
   }, [liveUser, activeView, activeLiveChannelId, activeDmThreadId]);
 
-  const makersById = useMemo(
-    () => Object.fromEntries(makers.map((m) => [m.id, m])),
+  const activeDmHasUnseenOutgoing = useMemo(() => {
+    if (!liveUser || activeView !== 'dms' || !activeDmThreadId) return false;
+    const myLower = liveUser.username.toLowerCase();
+    const thread = dmThreads.find(
+      (t) => t.id.toLowerCase() === activeDmThreadId.toLowerCase()
+    );
+    if (!thread) return false;
+    return thread.messages.some(
+      (m) => m.senderId.toLowerCase() === myLower && !m.seenByPeer
+    );
+  }, [liveUser, activeView, activeDmThreadId, dmThreads]);
+
+  // Fallback REST polling when viewing a live DM with unseen outgoing messages
+  // in case the external backend persists read receipts without broadcasting a WS event.
+  useEffect(() => {
+    if (!liveUser || !activeDmHasUnseenOutgoing || !activeDmThreadId) return;
+    const targetRoom = activeDmThreadId;
+    const username = liveUser.username;
+    let cancelled = false;
+
+    const pollReadState = async () => {
+      if (cancelled || document.hidden) return;
+      try {
+        const msgs = await fetchRoomMessages(targetRoom, 50);
+        if (cancelled || !msgs) return;
+        const participant = targetRoom
+          .replace(/^dm:/i, '')
+          .split(':')
+          .find((p) => p.toLowerCase() !== username.toLowerCase());
+        const incoming = mapBackendConversationToDmThread(
+          { room: targetRoom, with: participant || '' },
+          msgs,
+          username
+        );
+        setDmThreads((prev) => {
+          let changed = false;
+          const next = prev.map((t) => {
+            if (t.id.toLowerCase() !== targetRoom.toLowerCase()) return t;
+            const merged = mergeDmThreadReadState(t, {
+              ...incoming,
+              participantId: t.participantId || incoming.participantId,
+              unreadCount: t.unreadCount,
+            });
+            const readChanged =
+              merged.lastReadAt !== t.lastReadAt ||
+              merged.messages.some((m, i) => {
+                const old = t.messages.find((om) => om.id === m.id) ?? t.messages[i];
+                return old && (old.seenByPeer !== m.seenByPeer || old.seenAt !== m.seenAt);
+              });
+            if (!readChanged) return t;
+            changed = true;
+            return {
+              ...t,
+              lastReadAt: merged.lastReadAt,
+              messages: t.messages.map((orig) => {
+                const updated = merged.messages.find((m) => m.id === orig.id);
+                if (!updated) return orig;
+                return updated.seenByPeer || updated.seenAt
+                  ? { ...orig, seenByPeer: Boolean(orig.seenByPeer || updated.seenByPeer), seenAt: orig.seenAt || updated.seenAt }
+                  : orig;
+              }),
+            };
+          });
+          return changed ? next : prev;
+        });
+      } catch {
+        // Ignore transient polling failures
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void pollReadState();
+    }, 6000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [liveUser, activeDmHasUnseenOutgoing, activeDmThreadId]);
+
+  const spotifyConnectedKey = useMemo(
+    () =>
+      makers
+        .filter((m) => m.spotifyAccount?.connected && m.backendId)
+        .map((m) => `${m.id}:${m.backendId}`)
+        .sort()
+        .join('|'),
     [makers]
+  );
+
+  // Poll live Spotify activity for connected accounts so the online rail, avatars, and DMs stay fresh
+  useEffect(() => {
+    if (!liveUser || !spotifyConnectedKey) return;
+    const targets = spotifyConnectedKey.split('|').map((entry) => {
+      const idx = entry.indexOf(':');
+      return { id: entry.slice(0, idx), backendId: entry.slice(idx + 1) };
+    });
+    let cancelled = false;
+
+    const refreshSpotifyActivity = async () => {
+      if (cancelled || document.hidden) return;
+      const results = await Promise.all(
+        targets.map(async (t) => {
+          const sp = await fetchSpotifyNowPlaying(t.backendId).catch(() => null);
+          const p = sp?.playing;
+          if (p?.isPlaying && p.trackName) {
+            return [
+              t.id,
+              {
+                trackName: p.trackName,
+                artistNames: p.artistNames || p.artistName,
+                albumArt: p.albumArt,
+                trackUrl: p.trackUrl,
+                isPlaying: true,
+              },
+            ] as const;
+          }
+          return [t.id, null] as const;
+        })
+      );
+      if (cancelled) return;
+      setListeningByUser((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const [id, activity] of results) {
+          const old = prev[id];
+          if (!activity) {
+            if (old) {
+              delete next[id];
+              changed = true;
+            }
+          } else if (
+            !old ||
+            old.trackName !== activity.trackName ||
+            old.artistNames !== activity.artistNames ||
+            old.isPlaying !== activity.isPlaying
+          ) {
+            next[id] = activity;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    };
+
+    void refreshSpotifyActivity();
+    const timer = window.setInterval(() => {
+      void refreshSpotifyActivity();
+    }, 20_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [liveUser, spotifyConnectedKey]);
+
+  const enrichedMakers = useMemo(
+    () =>
+      makers.map((m) =>
+        listeningByUser[m.id]
+          ? { ...m, listeningActivity: listeningByUser[m.id] }
+          : m
+      ),
+    [makers, listeningByUser]
+  );
+
+  const makersById = useMemo(
+    () => Object.fromEntries(enrichedMakers.map((m) => [m.id, m])),
+    [enrichedMakers]
   );
 
   const pinsById = useMemo(
@@ -724,8 +958,11 @@ export default function App() {
   );
 
   const currentUserId = liveUser ? liveUser.username : CURRENT_USER_ID;
-  const me = makersById[currentUserId] ?? makers[0];
-  const onlineMakers = useMemo(() => makers.filter((m) => m.online), [makers]);
+  const me = makersById[currentUserId] ?? enrichedMakers[0];
+  const onlineMakers = useMemo(
+    () => enrichedMakers.filter((m) => m.online),
+    [enrichedMakers]
+  );
   const unreadNotifications = countUnreadNotifications(notifications);
   const unreadDms = countUnreadDirectMessages(dmThreads);
   const unreadChannels = channels.reduce((acc, c) => acc + c.unreadCount, 0);
@@ -1081,14 +1318,22 @@ export default function App() {
         setDmThreads((prev) =>
           prev.map((t) =>
             t.id === existing.id
-              ? mapBackendConversationToDmThread(
-                  { room: existing.id, with: makerId },
-                  msgs
+              ? mergeDmThreadReadState(
+                  t,
+                  mapBackendConversationToDmThread(
+                    { room: existing.id, with: makerId },
+                    msgs,
+                    liveUser.username
+                  )
                 )
               : t
           )
         );
-        markRoomRead(existing.id);
+        void markRoomRead(existing.id);
+        const ws = wsRef.current;
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'read', room: existing.id }));
+        }
       }
     } else {
       const created: DirectThread = {
@@ -1107,7 +1352,8 @@ export default function App() {
               t.id === targetRoomId
                 ? mapBackendConversationToDmThread(
                     { room: targetRoomId, with: makerId },
-                    msgs
+                    msgs,
+                    liveUser.username
                   )
                 : t
             )
@@ -1119,23 +1365,6 @@ export default function App() {
     setSelectedMakerId(null);
     setMobileOnlineOpen(false);
   };
-
-  useEffect(() => {
-    if (!liveUser || !pendingDmWith) return;
-    const target = pendingDmWith.trim().toLowerCase();
-    setPendingDmWith(null);
-    if (target && target !== liveUser.username.toLowerCase()) {
-      void handleOpenDMWithMaker(target);
-    }
-    try {
-      const cleanUrl = new URL(window.location.href);
-      cleanUrl.searchParams.delete('with');
-      window.history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search);
-    } catch {
-      window.history.replaceState(null, '', '/');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveUser, pendingDmWith]);
 
   const handleSelectChannel = async (channelId: string) => {
     setActiveLiveChannelId(channelId);
@@ -1155,28 +1384,50 @@ export default function App() {
     }
   };
 
-  const handleSendTyping = useCallback(() => {
-    const now = Date.now();
-    if (now - lastTypingSentRef.current < 850) return;
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
+  const handleSendTyping = useCallback(
+    (targetRoom?: string, isTyping = true) => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      const roomToSend =
+        targetRoom ||
+        (activeView === 'dms' ? activeDmThreadId : activeLiveChannelId) ||
+        undefined;
+      if (!isTyping) {
+        lastTypingSentRef.current = 0;
+        ws.send(
+          JSON.stringify({
+            type: 'typing',
+            isTyping: false,
+            ...(roomToSend ? { room: roomToSend } : {}),
+          })
+        );
+        return;
+      }
+      const now = Date.now();
+      if (now - lastTypingSentRef.current < 1200) return;
       lastTypingSentRef.current = now;
-      ws.send(JSON.stringify({ type: 'typing' }));
-    }
-  }, []);
+      ws.send(
+        JSON.stringify({
+          type: 'typing',
+          isTyping: true,
+          ...(roomToSend ? { room: roomToSend } : {}),
+        })
+      );
+    },
+    [activeView, activeDmThreadId, activeLiveChannelId]
+  );
 
   const handleSendChannelMessage = async (
     channelId: string,
     payload: ChatSendPayload
   ) => {
+    playSendSound();
     if (liveUser) {
       const combined = payload.codeSnippet
         ? `${payload.text}\n\`\`\`\n${payload.codeSnippet}\n\`\`\``
         : payload.text;
       const body = payload.songData
         ? `🎵 ${payload.songData.name} — ${payload.songData.artists}`
-        : payload.pollData
-        ? `📊 ${payload.pollData.question}`
         : payload.gameData
         ? `🎮 ${payload.gameData.prompt}`
         : encodeStickerMessage(combined, payload.stickerUrl);
@@ -1187,13 +1438,6 @@ export default function App() {
         replyTo: payload.replyTo || null,
         ...(payload.songData ? { msgType: 'song' as const, songData: payload.songData } : {}),
         ...(payload.gameData ? { msgType: 'game' as const, gameData: payload.gameData } : {}),
-        ...(payload.pollData
-          ? {
-              msgType: 'poll' as const,
-              pollData: payload.pollData,
-              closesAt: payload.closesAt ?? null,
-            }
-          : {}),
       };
       const ws = wsRef.current;
       if (
@@ -1214,8 +1458,6 @@ export default function App() {
         msgType: wirePayload.msgType,
         songData: wirePayload.songData,
         gameData: wirePayload.gameData,
-        pollData: wirePayload.pollData,
-        closesAt: wirePayload.closesAt,
       });
       if (res.ok && res.data) {
         const mapped = mapBackendMessageToChannelMessage(res.data, liveUser.username);
@@ -1226,10 +1468,7 @@ export default function App() {
       return;
     }
 
-    const now = new Date();
-    const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(
-      now.getMinutes()
-    ).padStart(2, '0')}`;
+    const timeStr = formatClockTime(new Date().toISOString());
     setChannelMessages((prev) => [
       ...prev,
       {
@@ -1237,22 +1476,13 @@ export default function App() {
         channelId,
         authorId: me.id,
         text: payload.text,
-        msgType: payload.songData
-          ? 'song'
-          : payload.pollData
-          ? 'poll'
-          : payload.gameData
-          ? 'game'
-          : 'text',
+        msgType: payload.songData ? 'song' : payload.gameData ? 'game' : 'text',
         codeSnippet: payload.codeSnippet,
         stickerUrl: payload.stickerUrl,
         imageUrl: payload.imageUrl,
         replyTo: payload.replyTo || undefined,
         songData: payload.songData,
         gameData: payload.gameData,
-        pollData: payload.pollData,
-        votes: payload.pollData ? {} : undefined,
-        closesAt: payload.closesAt ?? undefined,
         createdAt: timeStr,
         reactions: [],
       },
@@ -1260,6 +1490,7 @@ export default function App() {
   };
 
   const handleToggleReaction = async (messageId: string, emoji: string) => {
+    playReactionSound();
     setChannelMessages((prev) =>
       prev.map((msg) => {
         if (msg.id !== messageId) return msg;
@@ -1290,169 +1521,6 @@ export default function App() {
     }
   };
 
-  const handleVotePoll = async (messageId: string, optionIndex: number) => {
-    const voter = currentUserId;
-    const applyLocalVote = (existing: Record<string, string[]> = {}) => {
-      const next: Record<string, string[]> = {};
-      const targetKey = String(optionIndex);
-      const alreadyOnTarget = (existing[targetKey] || []).includes(voter);
-      for (const [k, arr] of Object.entries(existing)) {
-        next[k] = (arr || []).filter((u) => u !== voter);
-      }
-      if (!alreadyOnTarget) {
-        next[targetKey] = [...(next[targetKey] || []), voter];
-      }
-      return next;
-    };
-
-    setChannelMessages((prev) =>
-      prev.map((m) =>
-        m.id === messageId ? { ...m, votes: applyLocalVote(m.votes) } : m
-      )
-    );
-    setDmThreads((prev) =>
-      prev.map((t) => ({
-        ...t,
-        messages: t.messages.map((m) =>
-          m.id === messageId ? { ...m, votes: applyLocalVote(m.votes) } : m
-        ),
-      }))
-    );
-
-    if (liveUser) {
-      const res = await voteChatPoll(messageId, optionIndex);
-      if (res.ok && res.votes) {
-        const serverVotes = res.votes;
-        setChannelMessages((prev) =>
-          prev.map((m) => (m.id === messageId ? { ...m, votes: serverVotes } : m))
-        );
-        setDmThreads((prev) =>
-          prev.map((t) => ({
-            ...t,
-            messages: t.messages.map((m) =>
-              m.id === messageId ? { ...m, votes: serverVotes } : m
-            ),
-          }))
-        );
-      }
-    }
-  };
-
-  const handleCreateChannel = async (payload: {
-    name: string;
-    label: string;
-    topic?: string;
-    isPrivate?: boolean;
-  }): Promise<string | null> => {
-    if (liveUser) {
-      const res = await createChatRoom(payload);
-      if (!res.ok) {
-        return res.error;
-      }
-      await refreshLiveChannels();
-      await handleSelectChannel(res.room.room);
-      showToast(`Created #${res.room.label || payload.label}!`);
-      return null;
-    }
-
-    if (channels.some((c) => c.id === payload.name)) {
-      return 'That room ID already exists.';
-    }
-    const created: ChatChannel = {
-      id: payload.name,
-      slug: payload.label.replace(/^#/, ''),
-      topic: payload.topic || 'Custom studio community',
-      unreadCount: 0,
-      memberCount: 1,
-      joined: true,
-      isPrivate: Boolean(payload.isPrivate),
-      createdBy: me.handle,
-    };
-    setChannels((prev) => [...prev, created]);
-    setActiveLiveChannelId(created.id);
-    showToast(`Created #${created.slug}!`);
-    return null;
-  };
-
-  const handleJoinChannel = async (channelId: string) => {
-    if (liveUser) {
-      const ok = await joinChatRoom(channelId);
-      if (ok) {
-        await refreshLiveChannels();
-        await handleSelectChannel(channelId);
-        showToast('Joined community!');
-      } else {
-        showToast('Could not join room.');
-      }
-      return;
-    }
-    setChannels((prev) =>
-      prev.map((c) =>
-        c.id === channelId
-          ? { ...c, joined: true, memberCount: (c.memberCount ?? 0) + 1 }
-          : c
-      )
-    );
-    showToast('Joined community!');
-  };
-
-  const handleLeaveChannel = async (channelId: string) => {
-    if (channelId === 'global') return;
-    if (liveUser) {
-      const ok = await leaveChatRoom(channelId);
-      if (ok) {
-        await refreshLiveChannels();
-        if (activeLiveChannelId === channelId) {
-          await handleSelectChannel('global');
-        }
-        showToast('Left community.');
-      } else {
-        showToast('Could not leave room.');
-      }
-      return;
-    }
-    setChannels((prev) =>
-      prev.map((c) =>
-        c.id === channelId
-          ? { ...c, joined: false, memberCount: Math.max(0, (c.memberCount ?? 1) - 1) }
-          : c
-      )
-    );
-    if (activeLiveChannelId === channelId) {
-      setActiveLiveChannelId('global');
-    }
-    showToast('Left community.');
-  };
-
-  const handleShareRoomInvite = async (channelId: string): Promise<string | null> => {
-    const channel = channels.find((c) => c.id === channelId);
-    let code = channel?.inviteCode ?? null;
-    if (liveUser) {
-      if (!code) {
-        code = await generateRoomInvite(channelId);
-        if (code) {
-          setChannels((prev) =>
-            prev.map((c) => (c.id === channelId ? { ...c, inviteCode: code } : c))
-          );
-        }
-      }
-      if (!code) {
-        showToast('Could not generate invite link for this room.');
-        return null;
-      }
-    } else if (!code) {
-      code = `demo-${channelId}`;
-    }
-    const url = `${window.location.origin}/chat.html?invite=${encodeURIComponent(code)}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      showToast('Invite link copied!');
-    } catch {
-      showToast('Invite link ready below!');
-    }
-    return url;
-  };
-
   const handleSelectDmThread = async (threadId: string) => {
     setActiveDmThreadId(threadId);
     setDmThreads((prev) =>
@@ -1465,24 +1533,31 @@ export default function App() {
         setDmThreads((prev) =>
           prev.map((t) =>
             t.id === threadId
-              ? mapBackendConversationToDmThread(
-                  { room: threadId, with: target.participantId },
-                  msgs
+              ? mergeDmThreadReadState(
+                  t,
+                  mapBackendConversationToDmThread(
+                    { room: threadId, with: target.participantId },
+                    msgs,
+                    liveUser.username
+                  )
                 )
               : t
           )
         );
       }
-      markRoomRead(threadId);
+      void markRoomRead(threadId);
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'read', room: threadId }));
+      }
     }
   };
 
   const handleSendDm = async (threadId: string, payload: ChatSendPayload) => {
+    playSendSound();
     if (liveUser) {
       const body = payload.songData
         ? `🎵 ${payload.songData.name} — ${payload.songData.artists}`
-        : payload.pollData
-        ? `📊 ${payload.pollData.question}`
         : payload.gameData
         ? `🎮 ${payload.gameData.prompt}`
         : encodeStickerMessage(payload.text, payload.stickerUrl);
@@ -1493,13 +1568,6 @@ export default function App() {
         replyTo: payload.replyTo || null,
         ...(payload.songData ? { msgType: 'song' as const, songData: payload.songData } : {}),
         ...(payload.gameData ? { msgType: 'game' as const, gameData: payload.gameData } : {}),
-        ...(payload.pollData
-          ? {
-              msgType: 'poll' as const,
-              pollData: payload.pollData,
-              closesAt: payload.closesAt ?? null,
-            }
-          : {}),
       };
       const ws = wsRef.current;
       if (
@@ -1520,14 +1588,13 @@ export default function App() {
         msgType: wirePayload.msgType,
         songData: wirePayload.songData,
         gameData: wirePayload.gameData,
-        pollData: wirePayload.pollData,
-        closesAt: wirePayload.closesAt,
       });
       if (res.ok && res.data) {
         const sent = res.data;
         const single = mapBackendConversationToDmThread(
           { room: threadId, with: sent.author },
-          [sent]
+          [sent],
+          liveUser.username
         ).messages[0];
         setDmThreads((prev) =>
           prev.map((t) =>
@@ -1540,10 +1607,11 @@ export default function App() {
       return;
     }
 
-    const now = new Date();
-    const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(
-      now.getMinutes()
-    ).padStart(2, '0')}`;
+    const timeStr = formatClockTime(new Date().toISOString());
+    const msgId = `dm-msg-${Date.now()}`;
+    const targetThread = dmThreads.find((t) => t.id === threadId);
+    const peer = targetThread ? makersById[targetThread.participantId] : undefined;
+
     setDmThreads((prev) =>
       prev.map((t) =>
         t.id === threadId
@@ -1553,13 +1621,11 @@ export default function App() {
               messages: [
                 ...t.messages,
                 {
-                  id: `dm-msg-${Date.now()}`,
+                  id: msgId,
                   senderId: me.id,
                   text: payload.text,
                   msgType: payload.songData
                     ? 'song'
-                    : payload.pollData
-                    ? 'poll'
                     : payload.gameData
                     ? 'game'
                     : 'text',
@@ -1568,9 +1634,7 @@ export default function App() {
                   replyTo: payload.replyTo || undefined,
                   songData: payload.songData,
                   gameData: payload.gameData,
-                  pollData: payload.pollData,
-                  votes: payload.pollData ? {} : undefined,
-                  closesAt: payload.closesAt ?? undefined,
+                  seenByPeer: false,
                   createdAt: timeStr,
                 },
               ],
@@ -1578,13 +1642,27 @@ export default function App() {
           : t
       )
     );
+
+    if (peer?.online) {
+      window.setTimeout(() => {
+        setDmThreads((prev) =>
+          prev.map((t) =>
+            t.id === threadId
+              ? {
+                  ...t,
+                  messages: t.messages.map((m) =>
+                    m.id === msgId ? { ...m, seenByPeer: true, seenAt: timeStr } : m
+                  ),
+                }
+              : t
+          )
+        );
+      }, 900);
+    }
   };
 
   const handleSendWatchChat = (text: string, stickerUrl?: string) => {
-    const now = new Date();
-    const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(
-      now.getMinutes()
-    ).padStart(2, '0')}`;
+    const timeStr = formatClockTime(new Date().toISOString());
     setWatchChat((prev) => [
       ...prev,
       {
@@ -1735,6 +1813,29 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => {
+                const updated = toggleSoundEnabled();
+                setSoundEnabled(updated);
+                if (updated) {
+                  playSendSound();
+                  setToastText('Sound effects enabled');
+                } else {
+                  setToastText('Sound effects muted');
+                }
+              }}
+              aria-label={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
+              title={soundEnabled ? 'Sound effects on (click to mute)' : 'Sound effects muted (click to enable)'}
+              className="p-2 rounded-xl border studio-smooth cursor-pointer"
+              style={{
+                borderColor: 'var(--studio-border)',
+                color: soundEnabled ? 'var(--studio-ink)' : 'var(--studio-ink-muted)',
+              }}
+            >
+              {soundEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setCustomizerOpen(true)}
               aria-label="Customize layout and theme"
               className="p-2 rounded-xl border studio-smooth cursor-pointer"
@@ -1808,7 +1909,6 @@ export default function App() {
           {activeView === 'channels' && (
             <ChannelsView
               channels={channels}
-              activeChannelId={activeLiveChannelId}
               messages={channelMessages}
               makersById={makersById}
               currentUserId={currentUserId}
@@ -1816,11 +1916,6 @@ export default function App() {
               typingUsers={typingByRoom[activeLiveChannelId] || []}
               onSelectChannel={handleSelectChannel}
               onSendMessage={handleSendChannelMessage}
-              onVotePoll={handleVotePoll}
-              onCreateChannel={handleCreateChannel}
-              onJoinChannel={handleJoinChannel}
-              onLeaveChannel={handleLeaveChannel}
-              onShareInvite={handleShareRoomInvite}
               onTyping={handleSendTyping}
               onToggleReaction={handleToggleReaction}
               onOpenMaker={handleOpenPublicProfile}
@@ -1833,15 +1928,15 @@ export default function App() {
               threads={dmThreads}
               activeThreadId={activeDmThreadId}
               currentUserId={currentUserId}
+              currentUserHandle={me.handle}
               currentUserBackendId={liveUser?.id}
               currentUserSpotifyConnected={Boolean(me.spotifyAccount?.connected)}
               isLiveSession={Boolean(liveUser)}
               typingUsers={typingByRoom[activeDmThreadId] || []}
               makersById={makersById}
               onSelectThread={handleSelectDmThread}
-              onStartNewDm={handleOpenDMWithMaker}
+              onStartThreadWithMaker={handleOpenDMWithMaker}
               onSendMessage={handleSendDm}
-              onVotePoll={handleVotePoll}
               onTyping={handleSendTyping}
               onOpenMaker={handleOpenPublicProfile}
               onToast={showToast}
@@ -1914,7 +2009,7 @@ export default function App() {
 
       {/* Compact Right Rail: Current Online People */}
       <RightOnlineRail
-        makers={makers}
+        makers={enrichedMakers}
         currentUserId={currentUserId}
         selectedMakerId={selectedMakerId}
         mobileOpen={mobileOnlineOpen}

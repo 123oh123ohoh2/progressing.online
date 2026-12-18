@@ -1,7 +1,8 @@
-import { MessageSquare, X } from 'lucide-react';
+import { MessageSquare, Music, X } from 'lucide-react';
 import type { MakerProfile } from '../types/studio';
 import { splitOnlineAndOfflineMakers } from '../utils/studioLogic';
 import { MakerAvatar } from './MakerAvatar';
+import { SpotifyEqBars } from './SpotifyNowPlayingCard';
 import { DisplayBadgeIcon } from './UserBadges';
 
 interface RightOnlineRailProps {
@@ -64,15 +65,31 @@ export function RightOnlineRail({
                   : 'transparent',
               }}
             >
-              <MakerAvatar maker={maker} size="sm" showOnlineDot />
+              <MakerAvatar
+                maker={maker}
+                size="sm"
+                showOnlineDot
+                dotBorderColor={
+                  isSelected ? 'var(--studio-surface-muted)' : 'var(--studio-surface)'
+                }
+              />
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-medium truncate">{maker.name}</div>
-                <div
-                  className="text-[11px] truncate"
-                  style={{ color: 'var(--studio-ink-muted)' }}
-                >
-                  {maker.statusText}
-                </div>
+                {maker.listeningActivity?.isPlaying ? (
+                  <div className="text-[11px] truncate flex items-center gap-1 text-[#1DB954] font-medium">
+                    <Music size={10} className="shrink-0" />
+                    <span className="truncate">
+                      Listening to <strong className="font-semibold">{maker.listeningActivity.trackName}</strong>
+                    </span>
+                  </div>
+                ) : (
+                  <div
+                    className="text-[11px] truncate"
+                    style={{ color: 'var(--studio-ink-muted)' }}
+                  >
+                    {maker.statusText}
+                  </div>
+                )}
               </div>
             </button>
           );
@@ -120,7 +137,12 @@ export function RightOnlineRail({
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <MakerAvatar maker={selectedMaker} size="md" showOnlineDot />
+              <MakerAvatar
+                maker={selectedMaker}
+                size="md"
+                showOnlineDot
+                dotBorderColor="var(--studio-surface-muted)"
+              />
               <div className="min-w-0">
                 <div className="text-xs font-bold truncate flex items-center gap-0.5">
                   <span className="truncate">{selectedMaker.name}</span>
@@ -150,6 +172,38 @@ export function RightOnlineRail({
           >
             {selectedMaker.bio}
           </p>
+          {selectedMaker.listeningActivity?.isPlaying && (
+            <div
+              className="rounded-lg px-2.5 py-2 flex items-center gap-2 border"
+              style={{
+                background:
+                  'linear-gradient(120deg, rgba(11, 51, 32, 0.92) 0%, rgba(20, 92, 54, 0.92) 58%, rgba(29, 185, 84, 0.92) 100%)',
+                borderColor: 'rgba(29, 185, 84, 0.35)',
+              }}
+            >
+              {selectedMaker.listeningActivity.albumArt ? (
+                <img
+                  src={selectedMaker.listeningActivity.albumArt}
+                  alt={selectedMaker.listeningActivity.trackName}
+                  referrerPolicy="no-referrer"
+                  className="w-7 h-7 rounded-md object-cover shrink-0"
+                />
+              ) : (
+                <div className="w-7 h-7 rounded-md bg-white/15 text-white flex items-center justify-center shrink-0">
+                  <Music size={12} />
+                </div>
+              )}
+              <div className="min-w-0 flex-1 text-white">
+                <div className="flex items-center justify-between gap-1 text-[9px] font-mono-tabular uppercase tracking-wider text-white/80 font-semibold">
+                  <span className="truncate">Spotify · Listening</span>
+                  <SpotifyEqBars color="#8df5b1" playing className="h-2.5" />
+                </div>
+                <div className="text-[11px] font-semibold truncate">
+                  {selectedMaker.listeningActivity.trackName}
+                </div>
+              </div>
+            </div>
+          )}
           <div className="space-y-1.5 pt-0.5">
             {selectedMaker.id !== currentUserId && (
               <div className="flex items-center gap-1.5">

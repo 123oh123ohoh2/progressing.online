@@ -19,7 +19,14 @@ import {
   Trash2,
   User,
   Users,
+  Volume2,
 } from 'lucide-react';
+import {
+  getSoundConfig,
+  setSoundConfig,
+  playSound,
+  playListenTogetherSound,
+} from '../utils/soundEffects';
 import { STUDIO_STICKERS } from '../data/stickers';
 import { STUDIO_THEMES } from '../data/seedData';
 import type {
@@ -37,6 +44,7 @@ import {
   disconnectSpotify,
   endListenSession,
   fetchListenSessions,
+  fetchRobloxPresence,
   fetchSpotifyNowPlaying,
   fetchSpotifyStatus,
   fetchUserStats,
@@ -44,9 +52,14 @@ import {
   uploadImageDataUrl,
   type BackendUserStats,
   type ListenSession,
+  type RobloxPresenceResponse,
   type SpotifyNowPlayingResponse,
 } from '../services/progressApi';
-import { getStickerTokenId, parseSpotifyEmbed } from '../utils/backendAdapter';
+import {
+  getStickerTokenId,
+  normalizeRobloxPresence,
+  parseSpotifyEmbed,
+} from '../utils/backendAdapter';
 import { MakerAvatar } from './MakerAvatar';
 import { PinSpecimenVisual } from './PinSpecimenVisual';
 import { SpotifyGlyph, SpotifyNowPlayingCard } from './SpotifyNowPlayingCard';
@@ -222,6 +235,8 @@ export function ProfileView({
   const [spotifyConfigured, setSpotifyConfigured] = useState(true);
   const [myListenSession, setMyListenSession] = useState<ListenSession | null>(null);
   const [listenBusy, setListenBusy] = useState(false);
+  const [robloxPresence, setRobloxPresence] = useState<RobloxPresenceResponse | null>(null);
+  const [robloxBusy, setRobloxBusy] = useState(false);
   const [robloxInput, setRobloxInput] = useState(me.robloxAccount?.robloxUsername || '');
 
   const [notifPrefs, setNotifPrefsState] = useState<Record<string, unknown>>(() => ({
@@ -271,26 +286,48 @@ export function ProfileView({
       }
     });
 
-    const refreshSpotifyAndSession = async () => {
+    const refreshPresenceAndSession = async () => {
       if (!me.backendId) return;
-      const [np, sessions] = await Promise.all([
+      const [np, rb, sessions] = await Promise.all([
         fetchSpotifyNowPlaying(me.backendId).catch(() => null),
+        me.robloxAccount?.connected
+          ? fetchRobloxPresence(me.backendId).catch(() => null)
+          : Promise.resolve(null),
         fetchListenSessions().catch(() => []),
       ]);
       if (cancelled) return;
       setSpotifyNP(np);
+      setRobloxPresence(rb);
       setMyListenSession(
         sessions.find((s) => s.hostUsername === me.handle) ?? null
       );
     };
 
-    refreshSpotifyAndSession();
-    const timer = window.setInterval(refreshSpotifyAndSession, 10_000);
+    refreshPresenceAndSession();
+    const timer = window.setInterval(refreshPresenceAndSession, 10_000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [isLiveSession, me.handle, me.backendId]);
+  }, [isLiveSession, me.handle, me.backendId, me.robloxAccount?.connected]);
+
+  const normalizedRoblox = normalizeRobloxPresence(robloxPresence);
+
+  const handleRefreshRobloxNow = async () => {
+    if (!me.backendId) return;
+    setRobloxBusy(true);
+    const rb = await fetchRobloxPresence(me.backendId).catch(() => null);
+    setRobloxBusy(false);
+    setRobloxPresence(rb);
+    const norm = normalizeRobloxPresence(rb);
+    if (norm?.inlineLabel) {
+      showToast(norm.inlineLabel);
+    } else {
+      showToast(
+        'No live Roblox game detected right now. Check Roblox activity privacy settings or backend status.'
+      );
+    }
+  };
 
   const handleRefreshSpotifyNow = async () => {
     if (!me.backendId) return;
@@ -367,6 +404,13 @@ export function ProfileView({
   const handleToggleNotifPref = (key: string, nextVal: unknown, label?: string) => {
     setNotifPref(key, nextVal);
     setNotifPrefsState((prev) => ({ ...prev, [key]: nextVal }));
+    if (key === 'chat-sounds') {
+      const enabled = Boolean(nextVal);
+      setSoundConfig({ enabled });
+      if (enabled) {
+        playSound('send', true);
+      }
+    }
     if (label) {
       showToast(label);
     }
@@ -546,6 +590,8 @@ export function ProfileView({
     setSaving(false);
     if (res.ok && res.data) {
       await onUpdateProfile?.({ robloxAccount: res.data.robloxAccount });
+      const rb = await fetchRobloxPresence(me.backendId).catch(() => null);
+      setRobloxPresence(rb);
       showToast(`Connected Roblox as ${res.data.robloxAccount?.robloxUsername || clean}!`);
     } else {
       showToast(res.error || 'Could not connect Roblox. Check the username.');
@@ -558,6 +604,7 @@ export function ProfileView({
     const res = await disconnectRobloxAccount(me.backendId);
     setSaving(false);
     if (res) {
+      setRobloxPresence(null);
       await onUpdateProfile?.({ robloxAccount: { connected: false } });
       showToast('Roblox disconnected.');
     }
@@ -614,7 +661,7 @@ export function ProfileView({
 
       {/* Account Header Card */}
       <section
-        className="rounded-2xl border overflow-hidden"
+        className="rounded-2xl border overflow-visible relative"
         style={{
           backgroundColor: 'var(--studio-surface)',
           borderColor: 'var(--studio-border)',
@@ -622,7 +669,7 @@ export function ProfileView({
       >
         {me.bannerImage && (
           <div
-            className="w-full h-36 sm:h-44 overflow-hidden border-b"
+            className="w-full h-36 sm:h-44 rounded-t-2xl overflow-hidden border-b"
             style={{ borderColor: 'var(--studio-border)' }}
           >
             <img src={me.bannerImage} alt="" className="w-full h-full object-cover" />
@@ -632,7 +679,27 @@ export function ProfileView({
         <div className="p-6 space-y-5">
           <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-6">
             <div className="flex items-start gap-4">
-              <MakerAvatar maker={me} size="xl" showOnlineDot />
+              <MakerAvatar
+                maker={
+                  spotifyNP?.playing?.isPlaying && spotifyNP.playing.trackName
+                    ? {
+                        ...me,
+                        listeningActivity: {
+                          trackName: spotifyNP.playing.trackName,
+                          artistNames:
+                            spotifyNP.playing.artistNames || spotifyNP.playing.artistName,
+                          albumArt: spotifyNP.playing.albumArt,
+                          trackUrl: spotifyNP.playing.trackUrl,
+                          isPlaying: true,
+                        },
+                      }
+                    : me
+                }
+                size="xl"
+                showOnlineDot
+                showOfflineDot
+                framed
+              />
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-1">
                   <h1 className="font-display text-2xl font-bold tracking-tight">{me.name}</h1>
@@ -640,10 +707,19 @@ export function ProfileView({
                 </div>
 
                 <div
-                  className="text-xs font-mono-tabular mt-0.5"
+                  className="text-xs font-mono-tabular mt-0.5 flex flex-wrap items-center gap-2"
                   style={{ color: 'var(--studio-ink-muted)' }}
                 >
-                  @{me.handle} · {me.role} · {me.statusText}
+                  <span>@{me.handle} · {me.statusText}</span>
+                  {normalizedRoblox?.inlineLabel && (
+                    <>
+                      <span>·</span>
+                      <span className="inline-flex items-center gap-1 text-rose-500 font-semibold">
+                        <Gamepad2 size={11} />
+                        <span>{normalizedRoblox.inlineLabel}</span>
+                      </span>
+                    </>
+                  )}
                 </div>
 
                 {/* Follower & Following Counts */}
@@ -980,6 +1056,7 @@ export function ProfileView({
                           setListenBusy(false);
                           if (created) {
                             setMyListenSession(created);
+                            playListenTogetherSound();
                             showToast('Listen Together session started!');
                           } else {
                             showToast('Could not start Listen Together session.');
@@ -1075,6 +1152,92 @@ export function ProfileView({
                   </div>
                 )}
               </section>
+            )}
+
+            {/* Live Roblox Activity Card on own profile */}
+            {me.robloxAccount?.connected && (
+              normalizedRoblox &&
+              (normalizedRoblox.state === 'in_game' || normalizedRoblox.state === 'in_studio') ? (
+                <a
+                  href={normalizedRoblox.gameUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rounded-2xl border p-4 flex items-center gap-3 studio-smooth hover:-translate-y-0.5"
+                  style={{
+                    backgroundColor: 'var(--studio-surface)',
+                    borderColor: 'var(--studio-border)',
+                  }}
+                >
+                  {normalizedRoblox.gameIconUrl ? (
+                    <img
+                      src={normalizedRoblox.gameIconUrl}
+                      alt={normalizedRoblox.gameName || 'Roblox'}
+                      referrerPolicy="no-referrer"
+                      className="w-12 h-12 rounded-xl object-cover shrink-0"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-xl flex items-center justify-center bg-rose-500/10 text-rose-500 shrink-0">
+                      <Gamepad2 size={20} />
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] font-mono-tabular uppercase tracking-wider text-rose-500 font-semibold">
+                      {normalizedRoblox.state === 'in_studio'
+                        ? 'In Roblox Studio'
+                        : 'Playing on Roblox'}
+                    </div>
+                    <div className="text-xs font-semibold truncate">
+                      {normalizedRoblox.gameName || 'Roblox'}
+                    </div>
+                    <div
+                      className="text-[11px] truncate"
+                      style={{ color: 'var(--studio-ink-muted)' }}
+                    >
+                      {normalizedRoblox.robloxUsername || me.robloxAccount.robloxUsername}
+                    </div>
+                  </div>
+                </a>
+              ) : (
+                <section
+                  className="rounded-2xl border p-4 space-y-2.5"
+                  style={{
+                    backgroundColor: 'var(--studio-surface)',
+                    borderColor: 'var(--studio-border)',
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="inline-flex items-center gap-1.5 text-[11px] font-mono-tabular font-semibold text-rose-500">
+                      <Gamepad2 size={13} />
+                      <span>
+                        {normalizedRoblox?.state === 'online'
+                          ? 'Online on Roblox'
+                          : 'Roblox Activity'}
+                      </span>
+                    </div>
+                    {me.backendId && (
+                      <button
+                        type="button"
+                        disabled={robloxBusy}
+                        onClick={handleRefreshRobloxNow}
+                        aria-label="Refresh Roblox activity"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-semibold cursor-pointer studio-smooth disabled:opacity-50"
+                        style={{
+                          borderColor: 'var(--studio-border)',
+                          backgroundColor: 'var(--studio-surface-muted)',
+                        }}
+                      >
+                        <RefreshCw size={10} />
+                        <span>Refresh</span>
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-xs leading-relaxed" style={{ color: 'var(--studio-ink-muted)' }}>
+                    {normalizedRoblox?.state === 'online'
+                      ? `Online on Roblox as ${normalizedRoblox.robloxUsername || me.robloxAccount.robloxUsername}. Launch a game to show it here.`
+                      : `Connected as ${me.robloxAccount.robloxUsername}. No live game is being reported right now—make sure your Roblox activity visibility is enabled and the backend has Roblox presence authentication configured.`}
+                  </p>
+                </section>
+              )
             )}
 
             <section
@@ -1841,45 +2004,108 @@ export function ProfileView({
                       title: 'Event alerts',
                       note: 'Score saves and leaderboard news.',
                     },
-                  ].map((item) => (
-                    <label
-                      key={item.key}
-                      className="flex items-center justify-between p-3 rounded-xl border cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--studio-surface-muted)',
-                        borderColor: 'var(--studio-border)',
-                      }}
-                    >
-                      <div>
-                        <span className="block text-xs font-semibold">{item.title}</span>
-                        <span className="text-[11px]" style={{ color: 'var(--studio-ink-muted)' }}>
-                          {item.note}
-                        </span>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={Boolean(notifPrefs[item.key])}
-                        onChange={async (e) => {
-                          const on = e.target.checked;
-                          if ((item.key === 'browser-push' || item.key === 'chat-alerts') && on) {
-                            if ('Notification' in window) {
-                              const perm = await Notification.requestPermission();
-                              if (perm !== 'granted') {
-                                showToast('Allow notifications in browser settings first.');
-                                return;
-                              }
-                            }
-                          }
-                          handleToggleNotifPref(
-                            item.key,
-                            on,
-                            on ? `${item.title} enabled.` : `${item.title} muted.`
-                          );
+                  ].map((item) => {
+                    const isSounds = item.key === 'chat-sounds';
+                    const isChecked = Boolean(notifPrefs[item.key]);
+                    return (
+                      <div
+                        key={item.key}
+                        className="rounded-xl border transition-colors"
+                        style={{
+                          backgroundColor: 'var(--studio-surface-muted)',
+                          borderColor: 'var(--studio-border)',
                         }}
-                        className="w-4 h-4 rounded"
-                      />
-                    </label>
-                  ))}
+                      >
+                        <label className="flex items-center justify-between p-3 cursor-pointer">
+                          <div>
+                            <span className="block text-xs font-semibold">{item.title}</span>
+                            <span className="text-[11px]" style={{ color: 'var(--studio-ink-muted)' }}>
+                              {item.note}
+                            </span>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={async (e) => {
+                              const on = e.target.checked;
+                              if ((item.key === 'browser-push' || item.key === 'chat-alerts') && on) {
+                                if ('Notification' in window) {
+                                  const perm = await Notification.requestPermission();
+                                  if (perm !== 'granted') {
+                                    showToast('Allow notifications in browser settings first.');
+                                    return;
+                                  }
+                                }
+                              }
+                              handleToggleNotifPref(
+                                item.key,
+                                on,
+                                on ? `${item.title} enabled.` : `${item.title} muted.`
+                              );
+                            }}
+                            className="w-4 h-4 rounded cursor-pointer"
+                          />
+                        </label>
+
+                        {isSounds && isChecked && (
+                          <div
+                            className="px-3 pb-3 pt-1 border-t space-y-2.5"
+                            style={{ borderColor: 'var(--studio-border)' }}
+                          >
+                            <div className="flex items-center justify-between text-xs pt-1">
+                              <span style={{ color: 'var(--studio-ink-muted)' }}>Sound Volume</span>
+                              <span className="font-mono-tabular font-medium">
+                                {Math.round(getSoundConfig().volume * 100)}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min="0"
+                              max="1"
+                              step="0.05"
+                              value={getSoundConfig().volume}
+                              onChange={(e) => {
+                                setSoundConfig({ volume: parseFloat(e.target.value) });
+                                setNotifPrefsState((prev) => ({ ...prev }));
+                              }}
+                              className="w-full accent-current h-1.5 rounded-lg cursor-pointer"
+                              style={{ color: 'var(--studio-accent)' }}
+                            />
+                            <div className="text-[11px] font-medium" style={{ color: 'var(--studio-ink-muted)' }}>
+                              Test Sound Cues:
+                            </div>
+                            <div className="grid grid-cols-3 gap-1.5">
+                              {[
+                                { id: 'send' as const, label: 'Send' },
+                                { id: 'receive' as const, label: 'Receive' },
+                                { id: 'dm' as const, label: 'Direct Msg' },
+                                { id: 'reaction' as const, label: 'Reaction' },
+                                { id: 'listen_together' as const, label: 'Music Sync' },
+                                { id: 'notification' as const, label: 'Alert' },
+                              ].map((s) => (
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    playSound(s.id, true);
+                                  }}
+                                  className="px-2 py-1.5 rounded-lg border text-[11px] font-medium flex items-center justify-center gap-1 hover:opacity-80 cursor-pointer studio-smooth"
+                                  style={{
+                                    borderColor: 'var(--studio-border)',
+                                    backgroundColor: 'var(--studio-surface)',
+                                  }}
+                                >
+                                  <Volume2 size={11} className="opacity-70" />
+                                  <span>{s.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
 
                 <div className="space-y-2 pt-2">
@@ -2075,21 +2301,40 @@ export function ProfileView({
                       <div className="text-sm font-semibold">Spotify</div>
                       <div className="text-xs" style={{ color: 'var(--studio-ink-muted)' }}>
                         {me.spotifyAccount?.connected
-                          ? `Connected${me.spotifyAccount.displayName ? ` as ${me.spotifyAccount.displayName}` : ''}`
+                          ? me.spotifyAccount.displayName
+                            ? `Connected as ${me.spotifyAccount.displayName}`
+                            : 'Connected — profile info missing (try reconnecting if tracks do not show)'
                           : 'Shows what you are listening to on your profile and in chat.'}
                       </div>
                     </div>
                   </div>
                   {me.spotifyAccount?.connected ? (
-                    <button
-                      type="button"
-                      onClick={handleDisconnectSpotify}
-                      disabled={saving}
-                      className="px-3.5 py-1.5 rounded-xl border text-xs font-semibold text-rose-500 cursor-pointer shrink-0"
-                      style={{ borderColor: 'var(--studio-border)' }}
-                    >
-                      Disconnect
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {!me.spotifyAccount.displayName && me.backendId && spotifyConfigured && (
+                        <a
+                          href={getSpotifyConnectUrl(me.backendId)}
+                          target={
+                            typeof window !== 'undefined' && window.self !== window.top
+                              ? '_blank'
+                              : undefined
+                          }
+                          rel="noopener noreferrer"
+                          className="px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer inline-flex items-center"
+                          style={{ borderColor: 'var(--studio-border)' }}
+                        >
+                          Reconnect
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleDisconnectSpotify}
+                        disabled={saving}
+                        className="px-3.5 py-1.5 rounded-xl border text-xs font-semibold text-rose-500 cursor-pointer shrink-0"
+                        style={{ borderColor: 'var(--studio-border)' }}
+                      >
+                        Disconnect
+                      </button>
+                    </div>
                   ) : !spotifyConfigured || !me.backendId ? (
                     <button
                       type="button"
@@ -2149,15 +2394,40 @@ export function ProfileView({
                   </div>
 
                   {me.robloxAccount?.connected ? (
-                    <button
-                      type="button"
-                      onClick={handleDisconnectRoblox}
-                      disabled={saving}
-                      className="px-3.5 py-1.5 rounded-xl border text-xs font-semibold text-rose-500 cursor-pointer"
-                      style={{ borderColor: 'var(--studio-border)' }}
-                    >
-                      Disconnect Roblox
-                    </button>
+                    <div className="space-y-2.5">
+                      <div
+                        className="text-xs leading-relaxed"
+                        style={{ color: 'var(--studio-ink-muted)' }}
+                      >
+                        {normalizedRoblox?.inlineLabel
+                          ? `Status: ${normalizedRoblox.inlineLabel}`
+                          : 'No live game reported right now. Ensure your Roblox joins/activity are visible and that the backend server has Roblox presence authentication configured.'}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleRefreshRobloxNow}
+                          disabled={robloxBusy || !me.backendId}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-50"
+                          style={{
+                            borderColor: 'var(--studio-border)',
+                            backgroundColor: 'var(--studio-surface)',
+                          }}
+                        >
+                          <RefreshCw size={12} />
+                          <span>Refresh</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleDisconnectRoblox}
+                          disabled={saving}
+                          className="px-3.5 py-1.5 rounded-xl border text-xs font-semibold text-rose-500 cursor-pointer"
+                          style={{ borderColor: 'var(--studio-border)' }}
+                        >
+                          Disconnect Roblox
+                        </button>
+                      </div>
+                    </div>
                   ) : (
                     <div className="flex gap-2">
                       <input

@@ -181,14 +181,14 @@ export function DisplayBadgeIcon({
 
   return (
     <span
-      className="group relative inline-flex items-center justify-center align-middle ml-1.5 cursor-help"
+      className="group/badge relative inline-flex items-center justify-center align-middle ml-1 cursor-help shrink-0"
       aria-label={def.label}
       tabIndex={0}
     >
       {renderBadgeVisual(badgeId, size)}
       <span
         role="tooltip"
-        className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-50 w-52 p-2.5 rounded-xl border shadow-lg text-left"
+        className="pointer-events-none opacity-0 group-hover/badge:opacity-100 group-focus-within/badge:opacity-100 transition-opacity duration-150 absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-[80] w-52 p-2.5 rounded-xl border shadow-lg text-left"
         style={{
           backgroundColor: 'var(--studio-surface)',
           borderColor: 'var(--studio-border)',
@@ -238,7 +238,7 @@ export function BadgeInventory({
         const canDisplay = def.canDisplayOnName !== false;
 
         return (
-          <div key={id} className="group relative">
+          <div key={id} className="group/badgeitem relative">
             <button
               type="button"
               disabled={!interactive}
@@ -269,7 +269,7 @@ export function BadgeInventory({
 
             <div
               role="tooltip"
-              className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-50 w-56 p-2.5 rounded-xl border shadow-lg text-left"
+              className="pointer-events-none opacity-0 group-hover/badgeitem:opacity-100 group-focus-within/badgeitem:opacity-100 transition-opacity duration-150 absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-50 w-56 p-2.5 rounded-xl border shadow-lg text-left"
               style={{
                 backgroundColor: 'var(--studio-surface)',
                 borderColor: 'var(--studio-border)',

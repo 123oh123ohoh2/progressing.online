@@ -48,16 +48,23 @@ export function PinCard({
   const isSaved = isPinSavedAnywhere(boards, pin.id);
   const paddingClass = densityPreset === 'compact' ? 'p-3' : 'p-4';
 
+  const topRadiusClass =
+    radiusPreset === 'sharp'
+      ? 'rounded-t-[5px]'
+      : radiusPreset === 'round'
+      ? 'rounded-t-[23px]'
+      : 'rounded-t-[15px]';
+
   return (
     <article
-      className={`group relative overflow-hidden border studio-smooth hover:-translate-y-0.5 ${radiusClass}`}
+      className={`group relative overflow-visible border studio-smooth hover:-translate-y-0.5 ${radiusClass}`}
       style={{
         backgroundColor: 'var(--studio-surface)',
         borderColor: 'var(--studio-border)',
       }}
     >
       {/* Visual Surface */}
-      <div className={`relative w-full overflow-hidden ${ASPECT_CLASS_MAP[pin.aspectRatio]}`}>
+      <div className={`relative w-full overflow-hidden ${topRadiusClass} ${ASPECT_CLASS_MAP[pin.aspectRatio]}`}>
         <button
           type="button"
           onClick={() => onOpenPin(pin.id)}
@@ -157,18 +164,20 @@ export function PinCard({
             color: 'var(--studio-ink-muted)',
           }}
         >
-          <button
-            type="button"
-            onClick={() => author && onOpenMaker(author.id)}
-            className="inline-flex items-center gap-1.5 min-w-0 hover:opacity-80 studio-smooth cursor-pointer"
-            aria-label={`View profile for ${author?.name ?? 'maker'}`}
-          >
-            <MakerAvatar maker={author} size="xs" />
-            <span className="truncate font-medium" style={{ color: 'var(--studio-ink)' }}>
-              @{author?.handle ?? 'maker'}
-            </span>
+          <div className="inline-flex items-center gap-1 min-w-0">
+            <button
+              type="button"
+              onClick={() => author && onOpenMaker(author.id)}
+              className="inline-flex items-center gap-1.5 min-w-0 hover:opacity-80 studio-smooth cursor-pointer"
+              aria-label={`View profile for ${author?.name ?? 'maker'}`}
+            >
+              <MakerAvatar maker={author} size="xs" />
+              <span className="truncate font-medium" style={{ color: 'var(--studio-ink)' }}>
+                @{author?.handle ?? 'maker'}
+              </span>
+            </button>
             <DisplayBadgeIcon badgeId={author?.displayBadge} size={13} />
-          </button>
+          </div>
 
           <div className="flex items-center gap-1.5 shrink-0 font-mono-tabular text-[11px]">
             <span>{pin.likes}</span>

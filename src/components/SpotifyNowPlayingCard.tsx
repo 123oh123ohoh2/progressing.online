@@ -25,6 +25,36 @@ export function SpotifyGlyph({ size = 14, className = '' }: { size?: number; cla
   );
 }
 
+export function SpotifyEqBars({
+  color = '#1DB954',
+  playing = true,
+  className = '',
+}: {
+  color?: string;
+  playing?: boolean;
+  className?: string;
+}) {
+  const heights = ['h-2.5', 'h-3', 'h-2'];
+  const delays = ['0ms', '220ms', '410ms'];
+  return (
+    <span
+      className={`inline-flex items-end gap-[2px] h-3 shrink-0 ${className}`}
+      aria-hidden="true"
+    >
+      {heights.map((h, i) => (
+        <span
+          key={i}
+          className={`w-[2px] rounded-full ${playing ? `${h} animate-eq-bar` : 'h-1 opacity-60'}`}
+          style={{
+            backgroundColor: color,
+            animationDelay: playing ? delays[i] : undefined,
+          }}
+        />
+      ))}
+    </span>
+  );
+}
+
 function useLiveTrackProgress(
   progressMs?: number,
   durationMs?: number,
@@ -93,19 +123,24 @@ export function SpotifyNowPlayingCard({
 
   return (
     <div
-      className={`rounded-2xl border studio-smooth ${compact ? 'p-3.5' : 'p-4'}`}
+      className={`rounded-2xl border studio-smooth relative overflow-hidden ${
+        compact ? 'p-3.5' : 'p-4'
+      }`}
       style={{
         backgroundColor: 'var(--studio-surface)',
-        borderColor: 'var(--studio-border)',
+        backgroundImage:
+          'linear-gradient(135deg, rgba(29, 185, 84, 0.14) 0%, rgba(16, 185, 129, 0.04) 55%, transparent 100%)',
+        borderColor: 'rgba(29, 185, 84, 0.28)',
       }}
     >
-      <div className="flex items-center justify-between gap-2 mb-2.5">
-        <div className="inline-flex items-center gap-1.5 text-[11px] font-mono-tabular font-semibold text-emerald-500">
-          <SpotifyGlyph size={13} />
-          <span>{track.isPlaying ? 'Listening on Spotify' : 'Paused on Spotify'}</span>
+      <div className="flex items-center justify-between gap-2 mb-3">
+        <div className="inline-flex items-center gap-1.5 text-[10px] font-mono-tabular uppercase tracking-wider font-semibold text-[#1DB954]">
+          <SpotifyGlyph size={12} />
+          <span>{track.isPlaying ? 'Listening to Spotify' : 'Paused on Spotify'}</span>
+          {track.isPlaying && <SpotifyEqBars color="#1DB954" playing />}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           {sessionAction && (
             <button
               type="button"
@@ -115,11 +150,15 @@ export function SpotifyNowPlayingCard({
                   ? sessionAction.onEndSession
                   : sessionAction.onStartSession
               }
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-semibold cursor-pointer studio-smooth disabled:opacity-50"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-semibold cursor-pointer studio-smooth disabled:opacity-50"
               style={{
-                borderColor: 'var(--studio-border)',
-                color: sessionAction.isActiveHost ? '#ef4444' : 'var(--studio-ink)',
-                backgroundColor: 'var(--studio-surface-muted)',
+                borderColor: sessionAction.isActiveHost
+                  ? 'rgba(239, 68, 68, 0.35)'
+                  : 'rgba(29, 185, 84, 0.32)',
+                color: sessionAction.isActiveHost ? '#ef4444' : '#15803d',
+                backgroundColor: sessionAction.isActiveHost
+                  ? 'rgba(239, 68, 68, 0.08)'
+                  : 'rgba(29, 185, 84, 0.1)',
               }}
             >
               <Radio size={11} />
@@ -134,8 +173,7 @@ export function SpotifyNowPlayingCard({
               target="_blank"
               rel="noopener noreferrer"
               aria-label="Open track on Spotify"
-              className="p-1 rounded-lg hover:opacity-75 transition-opacity"
-              style={{ color: 'var(--studio-ink-muted)' }}
+              className="p-1 rounded-full hover:bg-[#1DB954]/15 transition-colors text-[#1DB954]"
             >
               <ExternalLink size={12} />
             </a>
@@ -143,19 +181,19 @@ export function SpotifyNowPlayingCard({
         </div>
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3.5">
         {track.albumArt && !artFailed ? (
           <img
             src={track.albumArt}
             alt={track.trackName || 'Spotify album art'}
             referrerPolicy="no-referrer"
             onError={() => setArtFailed(true)}
-            className="w-12 h-12 rounded-xl object-cover shrink-0 border"
-            style={{ borderColor: 'var(--studio-border)' }}
+            className="w-14 h-14 rounded-xl object-cover shrink-0 shadow-sm"
+            style={{ boxShadow: '0 4px 14px rgba(0, 0, 0, 0.16)' }}
           />
         ) : (
-          <div className="w-12 h-12 rounded-xl flex items-center justify-center bg-emerald-500/10 text-emerald-500 shrink-0">
-            <Music size={18} />
+          <div className="w-14 h-14 rounded-xl flex items-center justify-center bg-[#1DB954]/15 text-[#1DB954] shrink-0">
+            <Music size={22} />
           </div>
         )}
 
@@ -165,43 +203,49 @@ export function SpotifyNowPlayingCard({
               href={safeHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="block text-xs font-semibold truncate hover:underline"
+              className="block font-display text-sm font-bold truncate hover:underline leading-tight"
             >
               {track.trackName || 'Unknown track'}
             </a>
           ) : (
-            <div className="text-xs font-semibold truncate">
+            <div className="font-display text-sm font-bold truncate leading-tight">
               {track.trackName || 'Unknown track'}
             </div>
           )}
 
           {artistLabel && (
             <div
-              className="text-[11px] truncate mt-0.5"
+              className="text-xs truncate mt-0.5"
               style={{ color: 'var(--studio-ink-muted)' }}
             >
               {artistLabel}
+              {track.albumName ? ` · ${track.albumName}` : ''}
             </div>
           )}
 
           {hasProgress && (
-            <div className="mt-2 space-y-1">
+            <div className="mt-2.5 flex items-center gap-2">
+              <span
+                className="text-[10px] font-mono-tabular shrink-0"
+                style={{ color: 'var(--studio-ink-muted)' }}
+              >
+                {formatClock(elapsed)}
+              </span>
               <div
-                className="w-full h-1 rounded-full overflow-hidden"
-                style={{ backgroundColor: 'var(--studio-surface-muted)' }}
+                className="flex-1 h-1 rounded-full overflow-hidden"
+                style={{ backgroundColor: 'color-mix(in srgb, var(--studio-ink) 12%, transparent)' }}
               >
                 <div
-                  className="h-full rounded-full bg-emerald-500 transition-[width] duration-700 ease-linear"
+                  className="h-full rounded-full bg-[#1DB954] transition-[width] duration-700 ease-linear"
                   style={{ width: `${pct.toFixed(2)}%` }}
                 />
               </div>
-              <div
-                className="flex items-center justify-between text-[10px] font-mono-tabular"
+              <span
+                className="text-[10px] font-mono-tabular shrink-0"
                 style={{ color: 'var(--studio-ink-muted)' }}
               >
-                <span>{formatClock(elapsed)}</span>
-                <span>{formatClock(duration)}</span>
-              </div>
+                {formatClock(duration)}
+              </span>
             </div>
           )}
         </div>
@@ -220,6 +264,7 @@ interface DmListenBannerProps {
   onSync: (sessionId: string) => void;
   onLeave: (sessionId: string) => void;
   onEndSession: (sessionId: string) => void;
+  onStartWithPartner?: () => void;
 }
 
 export function DmListenBanner({
@@ -232,6 +277,7 @@ export function DmListenBanner({
   onSync,
   onLeave,
   onEndSession,
+  onStartWithPartner,
 }: DmListenBannerProps) {
   const [artFailed, setArtFailed] = useState(false);
 
@@ -261,10 +307,14 @@ export function DmListenBanner({
   }, [albumArt]);
 
   const isHost = Boolean(
-    currentUsername && session && session.hostUsername === currentUsername
+    currentUsername &&
+      session &&
+      session.hostUsername.toLowerCase() === currentUsername.toLowerCase()
   );
   const isJoined = Boolean(
-    currentUsername && session && session.participants.includes(currentUsername)
+    currentUsername &&
+      session &&
+      session.participants.some((p) => p.toLowerCase() === currentUsername.toLowerCase())
   );
   const safeHref =
     track?.trackUrl && track.trackUrl.startsWith('https://open.spotify.com/')
@@ -273,123 +323,116 @@ export function DmListenBanner({
 
   return (
     <div
-      className="px-4 py-2.5 border-b flex items-center justify-between gap-3"
+      className="px-4 sm:px-5 py-2 border-b relative overflow-hidden shrink-0 text-white"
       style={{
-        backgroundColor: 'var(--studio-surface-muted)',
-        borderColor: 'var(--studio-border)',
+        background:
+          'linear-gradient(120deg, #0b3320 0%, #115935 48%, #1db954 100%)',
+        borderColor: 'rgba(11, 51, 32, 0.3)',
       }}
     >
-      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-        {albumArt && !artFailed ? (
-          <img
-            src={albumArt}
-            alt={trackName}
-            referrerPolicy="no-referrer"
-            onError={() => setArtFailed(true)}
-            className="w-9 h-9 rounded-lg object-cover shrink-0 border"
-            style={{ borderColor: 'var(--studio-border)' }}
-          />
-        ) : (
-          <div className="w-9 h-9 rounded-lg flex items-center justify-center bg-emerald-500/15 text-emerald-500 shrink-0">
-            <SpotifyGlyph size={16} />
-          </div>
-        )}
-
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-emerald-500 shrink-0">
-              <SpotifyGlyph size={11} />
-            </span>
-            {safeHref ? (
-              <a
-                href={safeHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-xs font-semibold truncate hover:underline"
-              >
-                {trackName}
-              </a>
-            ) : (
-              <span className="text-xs font-semibold truncate">{trackName}</span>
-            )}
-            <span
-              className="text-[11px] truncate hidden sm:inline"
-              style={{ color: 'var(--studio-ink-muted)' }}
-            >
-              {artistNames ? `· ${artistNames}` : `· @${partnerHandle}`}
-            </span>
-          </div>
-
-          {hasProgress && (
-            <div className="flex items-center gap-2 mt-1">
-              <div
-                className="flex-1 h-1 rounded-full overflow-hidden max-w-[200px]"
-                style={{ backgroundColor: 'var(--studio-surface)' }}
-              >
-                <div
-                  className="h-full rounded-full bg-emerald-500 transition-[width] duration-700 ease-linear"
-                  style={{ width: `${pct.toFixed(2)}%` }}
-                />
-              </div>
-              <span
-                className="text-[10px] font-mono-tabular shrink-0"
-                style={{ color: 'var(--studio-ink-muted)' }}
-              >
-                {formatClock(elapsed)} / {formatClock(duration)}
-              </span>
+      <div className="relative flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          {albumArt && !artFailed ? (
+            <img
+              src={albumArt}
+              alt={trackName}
+              referrerPolicy="no-referrer"
+              onError={() => setArtFailed(true)}
+              className="w-8 h-8 rounded-lg object-cover shrink-0 shadow-xs border border-white/15"
+            />
+          ) : (
+            <div className="w-8 h-8 rounded-lg flex items-center justify-center bg-white/15 text-white shrink-0">
+              <SpotifyGlyph size={15} />
             </div>
+          )}
+
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            {isPlaying && <SpotifyEqBars color="#9af7ba" playing className="h-2.5" />}
+            <div className="min-w-0 truncate text-xs leading-tight">
+              {safeHref ? (
+                <a
+                  href={safeHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-white hover:underline"
+                >
+                  {trackName}
+                </a>
+              ) : (
+                <span className="font-semibold text-white">{trackName}</span>
+              )}
+              {artistNames && (
+                <span className="text-white/75"> · {artistNames}</span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {!session && onStartWithPartner && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onStartWithPartner}
+              className="px-3 py-1 rounded-full bg-white text-[#0b3320] hover:bg-white/90 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 studio-smooth shadow-xs"
+            >
+              <Radio size={11} />
+              <span>{busy ? 'Syncing…' : 'Listen Together'}</span>
+            </button>
+          )}
+
+          {session && (
+            <>
+              {isHost ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onEndSession(session.id)}
+                  className="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 border border-white/30 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50 studio-smooth"
+                >
+                  End
+                </button>
+              ) : isJoined ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onSync(session.id)}
+                    className="px-2.5 py-1 rounded-full bg-white text-[#0b3320] hover:bg-white/90 text-[11px] font-bold cursor-pointer disabled:opacity-50 studio-smooth shadow-xs"
+                  >
+                    Sync
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onLeave(session.id)}
+                    className="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 border border-white/30 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50 studio-smooth"
+                  >
+                    Leave
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onJoinAndSync(session.id)}
+                  className="px-3 py-1 rounded-full bg-white text-[#0b3320] hover:bg-white/90 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 studio-smooth shadow-xs"
+                >
+                  <Radio size={11} />
+                  <span>{busy ? 'Syncing…' : 'Listen Together'}</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
 
-      {session && (
-        <div className="flex items-center gap-1.5 shrink-0">
-          {isHost ? (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => onEndSession(session.id)}
-              className="px-2.5 py-1 rounded-lg border text-[11px] font-semibold text-rose-500 cursor-pointer disabled:opacity-50"
-              style={{
-                borderColor: 'var(--studio-border)',
-                backgroundColor: 'var(--studio-surface)',
-              }}
-            >
-              End
-            </button>
-          ) : isJoined ? (
-            <>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onSync(session.id)}
-                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-600 text-white cursor-pointer disabled:opacity-50"
-              >
-                Sync
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onLeave(session.id)}
-                className="px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                style={{
-                  borderColor: 'var(--studio-border)',
-                  backgroundColor: 'var(--studio-surface)',
-                }}
-              >
-                Leave
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => onJoinAndSync(session.id)}
-              className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-600 text-white cursor-pointer disabled:opacity-50"
-            >
-              Join &amp; Sync
-            </button>
-          )}
+      {hasProgress && (
+        <div className="absolute left-0 right-0 bottom-0 h-[2px] bg-white/20">
+          <div
+            className="h-full bg-white/90 transition-[width] duration-700 ease-linear"
+            style={{ width: `${pct.toFixed(2)}%` }}
+          />
         </div>
       )}
     </div>

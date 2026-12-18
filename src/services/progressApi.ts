@@ -9,10 +9,8 @@ import type {
 } from '../utils/backendAdapter';
 import type {
   ChatGameData,
-  ChatPollData,
   ChatReplyRef,
   ChatSongData,
-  LinkPreviewData,
   SpotifySearchTrack,
 } from '../types/studio';
 
@@ -439,11 +437,9 @@ export async function sendChatMessageRest(payload: {
   body: string;
   image?: string | null;
   replyTo?: ChatReplyRef | null;
-  msgType?: 'song' | 'game' | 'poll';
+  msgType?: 'song' | 'game';
   songData?: ChatSongData;
   gameData?: ChatGameData;
-  pollData?: ChatPollData;
-  closesAt?: string | null;
 }) {
   return apiRequest<BackendChatMessage>('/api/chat/messages', {
     method: 'POST',
@@ -454,101 +450,6 @@ export async function sendChatMessageRest(payload: {
       ...payload,
     }),
   });
-}
-
-export async function voteChatPoll(
-  messageId: string,
-  optionIndex: number
-): Promise<{ ok: boolean; votes?: Record<string, string[]>; error?: string | null }> {
-  const res = await apiRequest<{ ok?: boolean; votes?: Record<string, string[]> }>(
-    `/api/chat/messages/${encodeURIComponent(messageId)}/vote`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ optionIndex }),
-    }
-  );
-  return {
-    ok: res.ok,
-    votes: res.data?.votes,
-    error: res.error,
-  };
-}
-
-export async function fetchChatRooms(): Promise<BackendChatRoom[]> {
-  const res = await apiRequest<BackendChatRoom[]>('/api/chat/rooms');
-  return res.ok && Array.isArray(res.data) ? res.data : [];
-}
-
-export async function createChatRoom(payload: {
-  name: string;
-  label: string;
-  topic?: string;
-  isPrivate?: boolean;
-}): Promise<{ ok: true; room: BackendChatRoom } | { ok: false; error: string }> {
-  const res = await apiRequest<BackendChatRoom & { error?: string }>('/api/chat/rooms', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  if (res.ok && res.data && !res.data.error) {
-    return { ok: true, room: res.data };
-  }
-  return { ok: false, error: res.data?.error || res.error || 'Could not create room.' };
-}
-
-export async function joinChatRoom(roomId: string): Promise<boolean> {
-  const res = await apiRequest<{ ok?: boolean }>(
-    `/api/chat/rooms/${encodeURIComponent(roomId)}/join`,
-    { method: 'POST' }
-  );
-  return res.ok;
-}
-
-export async function leaveChatRoom(roomId: string): Promise<boolean> {
-  const res = await apiRequest<{ ok?: boolean }>(
-    `/api/chat/rooms/${encodeURIComponent(roomId)}/leave`,
-    { method: 'POST' }
-  );
-  return res.ok;
-}
-
-export async function generateRoomInvite(roomId: string): Promise<string | null> {
-  const res = await apiRequest<{ code?: string }>(
-    `/api/chat/rooms/${encodeURIComponent(roomId)}/invite`,
-    { method: 'POST' }
-  );
-  return res.ok && res.data?.code ? res.data.code : null;
-}
-
-export async function fetchInviteInfo(code: string): Promise<{
-  room?: string;
-  label?: string;
-  topic?: string;
-  error?: string;
-} | null> {
-  const res = await apiRequest<{
-    room?: string;
-    label?: string;
-    topic?: string;
-    error?: string;
-  }>(`/api/invite/${encodeURIComponent(code)}`);
-  return res.data ?? (res.error ? { error: res.error } : null);
-}
-
-export async function acceptRoomInvite(code: string): Promise<{ ok: boolean; room?: string }> {
-  const res = await apiRequest<{ ok?: boolean; room?: string }>(
-    `/api/invite/${encodeURIComponent(code)}/accept`,
-    { method: 'POST' }
-  );
-  return { ok: Boolean(res.ok && res.data?.ok), room: res.data?.room };
-}
-
-export async function fetchLinkPreview(url: string): Promise<LinkPreviewData | null> {
-  const res = await apiRequest<{ preview?: LinkPreviewData | null }>(
-    `/api/link-preview?url=${encodeURIComponent(url)}`
-  );
-  return res.ok && res.data?.preview ? res.data.preview : null;
 }
 
 export async function reactChatMessage(messageId: string, emoji: string) {
@@ -668,6 +569,7 @@ export interface SpotifyNowPlayingTrack {
 }
 
 export interface SpotifyNowPlayingResponse {
+  connected?: boolean;
   playing?: SpotifyNowPlayingTrack | null;
 }
 
@@ -808,13 +710,24 @@ export async function disconnectRobloxAccount(userId: string): Promise<BackendUs
 }
 
 export interface RobloxPresenceResponse {
+  connected?: boolean;
   robloxUsername?: string;
   avatarUrl?: string;
+  profileUrl?: string;
   presence?: {
     inGame?: boolean;
-    gameName?: string;
-    gameUrl?: string;
-    gameIconUrl?: string;
+    inStudio?: boolean;
+    isInStudio?: boolean;
+    online?: boolean;
+    isOnline?: boolean;
+    userPresenceType?: number;
+    status?: string;
+    gameName?: string | null;
+    placeName?: string | null;
+    lastLocation?: string | null;
+    gameUrl?: string | null;
+    gameIconUrl?: string | null;
+    placeId?: number | string | null;
   } | null;
 }
 
